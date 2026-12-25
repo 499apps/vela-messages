@@ -1,0 +1,5 @@
+Vela Messages v1.0.1
+- Updated targetSdk and compileSdk to Android 16 (API level 36) for Google Play compliance
+- Includes full pure-Rust core (SQLite WAL + FTS5, MLS E2EE, spam shield, LAN sync)
+- Mechanical half-rotary thumb wheel with fidget-spinner inertia & linear haptics
+- Rich offline previews for photos, PDFs, maps, links, OTPs, tracking codes & folders
