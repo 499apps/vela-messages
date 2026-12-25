@@ -169,6 +169,8 @@ $trackBody = @{
 Invoke-RestMethod -Method Put -Uri "$base/edits/$editId/tracks/$Track" -Headers $headers -ContentType 'application/json' -Body $trackBody | Out-Null
 
 Write-Output "=== Validating & Committing Edit ==="
-Invoke-RestMethod -Method Post -Uri "$base/edits/$editId:validate" -Headers $headers | Out-Null
-Invoke-RestMethod -Method Post -Uri "$base/edits/$editId:commit" -Headers $headers | Out-Null
+$valResp = Invoke-RestMethod -Method Post -Uri "$base/edits/${editId}:validate" -Headers $headers
+Write-Output "Validated edit ID: $($valResp.id)"
+$commitResp = Invoke-RestMethod -Method Post -Uri "$base/edits/${editId}:commit" -Headers $headers
+Write-Output "Committed edit ID: $($commitResp.id)"
 Write-Output "=== DONE! Released $packageName v$ReleaseName (versionCode $versionCode) to '$Track' ($Status) ==="
