@@ -1,0 +1,188 @@
+package org.velamessages.app.ui.navigation
+
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.sp
+import androidx.fragment.app.FragmentActivity
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import org.velamessages.app.data.VelaRepository
+import org.velamessages.app.platform.background.UndoSendController
+import org.velamessages.app.ui.screens.BackupScreen
+import org.velamessages.app.ui.screens.InboxScreen
+import org.velamessages.app.ui.screens.LanSyncScreen
+import org.velamessages.app.ui.screens.PassbookScreen
+import org.velamessages.app.ui.screens.RcsSettingsScreen
+import org.velamessages.app.ui.screens.SettingsScreen
+import org.velamessages.app.ui.screens.SpamScreen
+import org.velamessages.app.ui.screens.ThreadScreen
+import org.velamessages.app.ui.screens.TrashScreen
+
+object Routes {
+    const val INBOX = "inbox"
+    const val PASSBOOK = "passbook"
+    const val SPAM = "spam"
+    const val LAN_SYNC = "lan_sync"
+    const val SETTINGS = "settings"
+    const val THREAD = "thread/{conversationId}"
+    const val TRASH = "trash"
+    const val RCS = "rcs"
+    const val BACKUP = "backup"
+
+    fun thread(conversationId: String) = "thread/$conversationId"
+}
+
+private data class BottomTab(
+    val route: String,
+    val label: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector
+)
+
+private val bottomTabs = listOf(
+    BottomTab(Routes.INBOX, "Inbox", Icons.AutoMirrored.Filled.Chat),
+    BottomTab(Routes.PASSBOOK, "Passbook", Icons.Default.AccountBalanceWallet),
+    BottomTab(Routes.SPAM, "Spam", Icons.Default.Shield),
+    BottomTab(Routes.LAN_SYNC, "Sync", Icons.Default.Devices),
+    BottomTab(Routes.SETTINGS, "Settings", Icons.Default.Settings)
+)
+
+@Composable
+fun VelaNavHost(
+    activity: FragmentActivity,
+    repository: VelaRepository,
+    undoSendController: UndoSendController,
+    initialConversationId: String?,
+    onConsumeInitialConversation: () -> Unit
+) {
+    val navController = rememberNavController()
+    val backStack by navController.currentBackStackEntryAsState()
+    val currentRoute = backStack?.destination?.route
+    val showBottomBar = bottomTabs.any { it.route == currentRoute }
+
+    LaunchedEffect(initialConversationId) {
+        if (!initialConversationId.isNullOrBlank()) {
+            navController.navigate(Routes.thread(initialConversationId))
+            onConsumeInitialConversation()
+        }
+    }
+
+    Scaffold(
+        bottomBar = {
+            if (showBottomBar) {
+                NavigationBar {
+                    bottomTabs.forEach { tab ->
+                        val selected = currentRoute == tab.route
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = {
+                                navController.navigate(tab.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) {
+                                        saveState = true
+                                    }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            icon = { Icon(tab.icon, contentDescription = tab.label) },
+                            label = {
+                                Text(
+                                    text = tab.label,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    fontSize = 10.sp
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        NavHost(
+            navController = navController,
+            startDestination = Routes.INBOX,
+            modifier = Modifier.padding(innerPadding)
+        ) {
+            composable(Routes.INBOX) {
+                InboxScreen(
+                    activity = activity,
+                    repository = repository,
+                    onOpenThread = { id -> navController.navigate(Routes.thread(id)) },
+                    onOpenTrash = { navController.navigate(Routes.TRASH) },
+                    onOpenBackup = { navController.navigate(Routes.BACKUP) },
+                    onOpenRcs = { navController.navigate(Routes.RCS) }
+                )
+            }
+            composable(
+                route = Routes.THREAD,
+                arguments = listOf(navArgument("conversationId") { type = NavType.StringType })
+            ) { entry ->
+                val convId = entry.arguments?.getString("conversationId").orEmpty()
+                ThreadScreen(
+                    activity = activity,
+                    repository = repository,
+                    undoSendController = undoSendController,
+                    conversationId = convId,
+                    onBack = { navController.popBackStack() }
+                )
+            }
+            composable(Routes.PASSBOOK) {
+                PassbookScreen(
+                    repository = repository,
+                    onOpenThread = { id -> navController.navigate(Routes.thread(id)) }
+                )
+            }
+            composable(Routes.SPAM) {
+                SpamScreen(repository = repository)
+            }
+            composable(Routes.TRASH) {
+                TrashScreen(
+                    repository = repository,
+                    onBack = { navController.popBackStack() }
+                )
+            }
+            composable(Routes.RCS) {
+                RcsSettingsScreen(
+                    repository = repository,
+                    onBack = { navController.popBackStack() }
+                )
+            }
+            composable(Routes.LAN_SYNC) {
+                LanSyncScreen(repository = repository)
+            }
+            composable(Routes.BACKUP) {
+                BackupScreen(
+                    repository = repository,
+                    onBack = { navController.popBackStack() }
+                )
+            }
+            composable(Routes.SETTINGS) {
+                SettingsScreen(
+                    repository = repository,
+                    onOpenRcs = { navController.navigate(Routes.RCS) },
+                    onOpenBackup = { navController.navigate(Routes.BACKUP) },
+                    onOpenTrash = { navController.navigate(Routes.TRASH) }
+                )
+            }
+        }
+    }
+}

@@ -1,0 +1,1124 @@
+package org.velamessages.app.ui.screens
+
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MarkEmailRead
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.WifiTethering
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
+import org.velamessages.app.data.Conversation
+import org.velamessages.app.data.InboxCategory
+import org.velamessages.app.data.IndexBucket
+import org.velamessages.app.data.IndexedEntity
+import org.velamessages.app.data.SearchQuery
+import org.velamessages.app.data.SimInfo
+import org.velamessages.app.data.SwipeAction
+import org.velamessages.app.data.VelaRepository
+import org.velamessages.app.platform.security.VaultBiometricManager
+import org.velamessages.app.platform.telephony.DefaultSmsRoleManager
+import org.velamessages.app.platform.telephony.TelephonySyncWorker
+import org.velamessages.app.ui.components.AvatarBadge
+import org.velamessages.app.ui.components.EntityPreviewBanner
+import org.velamessages.app.ui.components.EntityQuickPreviewModal
+import org.velamessages.app.ui.components.RotarySelectorOverlay
+import org.velamessages.app.ui.components.SimPillBadge
+import org.velamessages.app.ui.components.SmallRotaryFab
+import org.velamessages.app.ui.components.TransportBadge
+import org.velamessages.app.ui.components.formatShortTime
+import org.velamessages.app.ui.components.icon
+import org.velamessages.app.ui.components.isRealLocalUri
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material3.OutlinedButton
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun InboxScreen(
+    activity: FragmentActivity,
+    repository: VelaRepository,
+    onOpenThread: (String) -> Unit,
+    onOpenTrash: () -> Unit,
+    onOpenBackup: () -> Unit,
+    onOpenRcs: () -> Unit
+) {
+    val context = LocalContext.current
+    val allConversations by repository.conversations.collectAsState()
+    val folders by repository.folders.collectAsState()
+    val sims by repository.sims.collectAsState()
+    val settings by repository.settings.collectAsState()
+    val indexedEntities by repository.indexedEntities.collectAsState()
+
+    var selectedCategory by remember { mutableStateOf<InboxCategory?>(null) }
+    var selectedFolderId by remember { mutableStateOf<String?>(null) }
+    var activeBucket by remember { mutableStateOf(IndexBucket.CHATS) }
+    var rotaryOpen by remember { mutableStateOf(false) }
+    var bucketSearchText by remember { mutableStateOf("") }
+    var searchExpanded by remember { mutableStateOf(false) }
+    var searchText by remember { mutableStateOf("") }
+    var filterMedia by remember { mutableStateOf(false) }
+    var filterLinks by remember { mutableStateOf(false) }
+    var filterSimSlot by remember { mutableStateOf<Int?>(null) }
+    var showMenu by remember { mutableStateOf(false) }
+    var showNewChatDialog by remember { mutableStateOf(false) }
+    var showNewFolderDialog by remember { mutableStateOf(false) }
+    var previewTargetEntity by remember { mutableStateOf<IndexedEntity?>(null) }
+    var isDefaultSms by remember { mutableStateOf(DefaultSmsRoleManager.isDefaultSmsApp(context)) }
+
+    val copyToClipboard: (String) -> Unit = { text ->
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("Vela", text))
+        Toast.makeText(context, "Copied: ${text.take(36)}", Toast.LENGTH_SHORT).show()
+    }
+
+    val launchExternalEntityAction: (IndexedEntity) -> Unit = { entity ->
+        when (entity.bucket) {
+            IndexBucket.ADDRESSES -> {
+                val uri = if (entity.value.startsWith("http")) {
+                    Uri.parse(entity.value)
+                } else {
+                    Uri.parse("geo:0,0?q=${Uri.encode(entity.value)}")
+                }
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+            }
+            IndexBucket.LINKS -> {
+                val url = if (entity.value.startsWith("http")) entity.value else "https://${entity.value}"
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            }
+            IndexBucket.EMAILS -> {
+                runCatching { context.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${entity.value}"))) }
+            }
+            IndexBucket.PHONES -> {
+                runCatching { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${entity.value}"))) }
+            }
+            IndexBucket.IMAGES, IndexBucket.FILES -> {
+                if (isRealLocalUri(entity.uri)) {
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(Uri.parse(entity.uri), entity.mimeType ?: "*/*")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    runCatching { context.startActivity(intent) }
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    val bucketCounts = remember(allConversations, folders, indexedEntities) {
+        repository.indexBucketCounts()
+    }
+    val bucketResults = remember(activeBucket, bucketSearchText, indexedEntities, folders, allConversations) {
+        repository.searchIndexedBucket(activeBucket, bucketSearchText)
+    }
+
+    val roleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        isDefaultSms = DefaultSmsRoleManager.isDefaultSmsApp(context)
+    }
+
+    val filteredConversations = remember(allConversations, selectedCategory, selectedFolderId) {
+        repository.filterConversations(selectedCategory, selectedFolderId)
+    }
+
+    val searchHits = remember(searchText, filterMedia, filterLinks, filterSimSlot, allConversations) {
+        if (searchText.isBlank() && !filterMedia && !filterLinks && filterSimSlot == null) {
+            emptyList()
+        } else {
+            repository.search(
+                SearchQuery(
+                    text = searchText,
+                    hasMedia = filterMedia,
+                    hasLink = filterLinks,
+                    simSlot = filterSimSlot
+                )
+            )
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    if (!searchExpanded) {
+                        Column {
+                            Text("Vela Messages", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = repository.bridge.backendName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = searchText,
+                            onValueChange = { searchText = it },
+                            placeholder = { Text("Search messages, senders...") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = {
+                        searchExpanded = !searchExpanded
+                        if (!searchExpanded) {
+                            searchText = ""
+                            filterMedia = false
+                            filterLinks = false
+                            filterSimSlot = null
+                        }
+                    }) {
+                        Icon(
+                            if (searchExpanded) Icons.Default.Close else Icons.Default.Search,
+                            contentDescription = "Search"
+                        )
+                    }
+                    IconButton(onClick = {
+                        VaultBiometricManager.authenticate(
+                            activity = activity,
+                            onSuccess = {
+                                repository.updateSettings { it.copy(vaultUnlocked = true) }
+                                Toast.makeText(context, "Vault unlocked", Toast.LENGTH_SHORT).show()
+                            },
+                            onError = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
+                        )
+                    }) {
+                        Icon(Icons.Default.Lock, contentDescription = "Unlock Vault")
+                    }
+                    Box {
+                        IconButton(onClick = { showMenu = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "More")
+                        }
+                        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("New Folder") },
+                                leadingIcon = { Icon(Icons.Default.Add, null) },
+                                onClick = { showMenu = false; showNewFolderDialog = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("RCS Transport Status") },
+                                leadingIcon = { Icon(Icons.Default.WifiTethering, null) },
+                                onClick = { showMenu = false; onOpenRcs() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Backup & Export") },
+                                leadingIcon = { Icon(Icons.Default.CloudUpload, null) },
+                                onClick = { showMenu = false; onOpenBackup() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Trash Bin (30-day)") },
+                                leadingIcon = { Icon(Icons.Default.DeleteSweep, null) },
+                                onClick = { showMenu = false; onOpenTrash() }
+                            )
+                        }
+                    }
+                }
+            )
+        },
+        floatingActionButton = {
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (!rotaryOpen) {
+                    SmallRotaryFab(
+                        activeBucket = activeBucket,
+                        bucketCounts = bucketCounts,
+                        onClick = { rotaryOpen = true }
+                    )
+                }
+                FloatingActionButton(onClick = { showNewChatDialog = true }) {
+                    Icon(Icons.Default.Add, contentDescription = "New message")
+                }
+            }
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            if (!isDefaultSms && !searchExpanded) {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Set Vela as default SMS app",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                "Needed to receive, send & categorize SMS/MMS offline.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(onClick = {
+                            DefaultSmsRoleManager.createRequestDefaultSmsIntent(context)?.let {
+                                roleLauncher.launch(it)
+                            }
+                        }) {
+                            Text("Enable")
+                        }
+                    }
+                }
+            }
+
+            if (searchExpanded) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = filterMedia,
+                        onClick = { filterMedia = !filterMedia },
+                        label = { Text("Has Media") }
+                    )
+                    FilterChip(
+                        selected = filterLinks,
+                        onClick = { filterLinks = !filterLinks },
+                        label = { Text("Has Links") }
+                    )
+                    sims.forEach { sim ->
+                        FilterChip(
+                            selected = filterSimSlot == sim.slotIndex,
+                            onClick = {
+                                filterSimSlot = if (filterSimSlot == sim.slotIndex) null else sim.slotIndex
+                            },
+                            label = { Text("${sim.shortBadge} · ${sim.displayName}") }
+                        )
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(searchHits, key = { it.messageId }) { hit ->
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenThread(hit.conversationId) }
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(hit.conversationTitle, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        formatShortTime(hit.sentAtMs),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    hit.snippet,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                    if (searchHits.isEmpty()) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(32.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "Type a keyword or toggle a filter to search FTS index.",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (activeBucket != IndexBucket.CHATS) {
+                // Indexed View populated by internal search & ranking algorithm
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                activeBucket.icon(),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Indexed ${activeBucket.label} (${bucketResults.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        TextButton(onClick = {
+                            activeBucket = IndexBucket.CHATS
+                            bucketSearchText = ""
+                        }) {
+                            Text("← Chats", maxLines = 1, softWrap = false)
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = bucketSearchText,
+                        onValueChange = { bucketSearchText = it },
+                        placeholder = { Text("Filter indexed ${activeBucket.label.lowercase()}...") },
+                        singleLine = true,
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 180.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(bucketResults, key = { it.id }) { entity ->
+                            val folderPreviews = remember(entity.id, allConversations) {
+                                if (entity.bucket == IndexBucket.FOLDERS) {
+                                    repository.folderPreviewConversations(entity.conversationId)
+                                } else emptyList()
+                            }
+                            IndexedEntityCard(
+                                entity = entity,
+                                folderPreviews = folderPreviews,
+                                onCopy = copyToClipboard,
+                                onQuickPreview = { previewTargetEntity = entity },
+                                onOpenEntity = {
+                                    when (entity.bucket) {
+                                        IndexBucket.FOLDERS -> {
+                                            selectedFolderId = entity.conversationId
+                                            selectedCategory = null
+                                            activeBucket = IndexBucket.CHATS
+                                        }
+                                        else -> onOpenThread(entity.conversationId)
+                                    }
+                                },
+                                onExternalAction = { launchExternalEntityAction(entity) }
+                            )
+                        }
+                        if (bucketResults.isEmpty()) {
+                            item {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(32.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        "No indexed ${activeBucket.label.lowercase()} matched.",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Auto-category + custom user folder filter chips
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedCategory == null && selectedFolderId == null,
+                        onClick = { selectedCategory = null; selectedFolderId = null },
+                        label = { Text("All") }
+                    )
+                    InboxCategory.entries.filter { it != InboxCategory.SPAM }.forEach { cat ->
+                        FilterChip(
+                            selected = selectedCategory == cat && selectedFolderId == null,
+                            onClick = { selectedCategory = cat; selectedFolderId = null },
+                            label = { Text(cat.label) }
+                        )
+                    }
+                    folders.forEach { folder ->
+                        FilterChip(
+                            selected = selectedFolderId == folder.id,
+                            onClick = { selectedFolderId = folder.id; selectedCategory = null },
+                            label = { Text(folder.name) }
+                        )
+                    }
+                }
+
+                val pinned = filteredConversations.filter { it.isPinned }
+                val regular = filteredConversations.filter { !it.isPinned }
+
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 88.dp)
+                ) {
+                    if (filteredConversations.isEmpty()) {
+                        item(key = "empty_inbox") {
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 24.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                                )
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(20.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "Your inbox is 100% local & private",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "No cloud servers, no ads, no tracking. Import your existing SMS history or start a new conversation.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Button(
+                                        onClick = {
+                                            TelephonySyncWorker.enqueue(context)
+                                            Toast.makeText(context, "Importing SMS history…", Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Import SMS History", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { showNewChatDialog = true },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Start New Message", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (pinned.isNotEmpty()) {
+                        item(key = "hdr_pinned") {
+                            SectionLabel("PINNED (${pinned.size})")
+                        }
+                        items(pinned, key = { "pin_${it.id}" }) { conv ->
+                            SwipeableConversationRow(
+                                conversation = conv,
+                                sims = sims,
+                                swipeLeftAction = settings.swipeLeftAction,
+                                swipeRightAction = settings.swipeRightAction,
+                                onSwipe = { action ->
+                                    if (action == SwipeAction.CALL) {
+                                        val phone = conv.participants.firstOrNull().orEmpty()
+                                        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")))
+                                    } else {
+                                        repository.applySwipeAction(conv.id, action)
+                                    }
+                                },
+                                onClick = {
+                                    if (conv.isVaultLocked && !settings.vaultUnlocked) {
+                                        VaultBiometricManager.authenticate(
+                                            activity = activity,
+                                            onSuccess = {
+                                                repository.updateSettings { it.copy(vaultUnlocked = true) }
+                                                onOpenThread(conv.id)
+                                            },
+                                            onError = { err ->
+                                                Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                            }
+                                        )
+                                    } else {
+                                        onOpenThread(conv.id)
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    if (regular.isNotEmpty()) {
+                        if (pinned.isNotEmpty()) {
+                            item(key = "hdr_recent") {
+                                SectionLabel("CONVERSATIONS")
+                            }
+                        }
+                        items(regular, key = { it.id }) { conv ->
+                            SwipeableConversationRow(
+                                conversation = conv,
+                                sims = sims,
+                                swipeLeftAction = settings.swipeLeftAction,
+                                swipeRightAction = settings.swipeRightAction,
+                                onSwipe = { action ->
+                                    if (action == SwipeAction.CALL) {
+                                        val phone = conv.participants.firstOrNull().orEmpty()
+                                        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")))
+                                    } else {
+                                        repository.applySwipeAction(conv.id, action)
+                                    }
+                                },
+                                onClick = {
+                                    if (conv.isVaultLocked && !settings.vaultUnlocked) {
+                                        VaultBiometricManager.authenticate(
+                                            activity = activity,
+                                            onSuccess = {
+                                                repository.updateSettings { it.copy(vaultUnlocked = true) }
+                                                onOpenThread(conv.id)
+                                            },
+                                            onError = { err ->
+                                                Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                            }
+                                        )
+                                    } else {
+                                        onOpenThread(conv.id)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showNewChatDialog) {
+        var address by remember { mutableStateOf("") }
+        var name by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showNewChatDialog = false },
+            title = { Text("New Conversation") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = address,
+                        onValueChange = { address = it },
+                        label = { Text("Phone number or address") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Display name (optional)") },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = address.isNotBlank(),
+                    onClick = {
+                        val conv = repository.getOrCreateConversation(address.trim(), name.trim().ifBlank { null })
+                        showNewChatDialog = false
+                        onOpenThread(conv.id)
+                    }
+                ) { Text("Start") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewChatDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showNewFolderDialog) {
+        var folderName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showNewFolderDialog = false },
+            title = { Text("Create Custom Folder") },
+            text = {
+                OutlinedTextField(
+                    value = folderName,
+                    onValueChange = { folderName = it },
+                    label = { Text("Folder name") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = folderName.isNotBlank(),
+                    onClick = {
+                        repository.createFolder(folderName)
+                        showNewFolderDialog = false
+                    }
+                ) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewFolderDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Interactive Quick Preview modal for photos, files, maps, links, etc.
+    val modalFolderPreviews = remember(previewTargetEntity?.id, allConversations) {
+        val target = previewTargetEntity
+        if (target != null && target.bucket == IndexBucket.FOLDERS) {
+            repository.folderPreviewConversations(target.conversationId)
+        } else emptyList()
+    }
+    EntityQuickPreviewModal(
+        entity = previewTargetEntity,
+        folderPreviews = modalFolderPreviews,
+        onDismiss = { previewTargetEntity = null },
+        onCopy = copyToClipboard,
+        onOpenInChat = { targetId ->
+            val current = previewTargetEntity
+            if (current?.bucket == IndexBucket.FOLDERS) {
+                selectedFolderId = targetId
+                selectedCategory = null
+                activeBucket = IndexBucket.CHATS
+            } else {
+                onOpenThread(targetId)
+            }
+        },
+        onExternalAction = launchExternalEntityAction
+    )
+
+    // Large circular Watch-style Rotary Dial Selector Overlay
+    RotarySelectorOverlay(
+        visible = rotaryOpen,
+        activeBucket = activeBucket,
+        bucketCounts = bucketCounts,
+        onSelectBucket = { bucket ->
+            activeBucket = bucket
+            bucketSearchText = ""
+            searchExpanded = false
+        },
+        onDismiss = { rotaryOpen = false }
+    )
+    } // end root Box
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.primary,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+    )
+}
+
+@Composable
+private fun IndexedEntityCard(
+    entity: IndexedEntity,
+    folderPreviews: List<Conversation>,
+    onCopy: (String) -> Unit,
+    onQuickPreview: () -> Unit,
+    onOpenEntity: () -> Unit,
+    onExternalAction: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onQuickPreview)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = entity.bucket.icon(),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = entity.displayLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = formatShortTime(entity.timestampMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            EntityPreviewBanner(
+                entity = entity,
+                folderPreviews = folderPreviews,
+                onQuickPreview = onQuickPreview,
+                onCopy = onCopy
+            )
+
+            Text(
+                text = "${entity.conversationTitle} · ${entity.contextSnippet}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                when (entity.bucket) {
+                    IndexBucket.ADDRESSES -> {
+                        Button(onClick = onExternalAction, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Open in Maps", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(onClick = { onCopy(entity.value) }, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Copy Address", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    IndexBucket.LINKS -> {
+                        Button(onClick = onExternalAction, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Open Link", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(onClick = { onCopy(entity.value) }, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Copy Link", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    IndexBucket.EMAILS -> {
+                        Button(onClick = onExternalAction, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Compose Email", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(onClick = { onCopy(entity.value) }, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Copy Email", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    IndexBucket.PHONES -> {
+                        Button(onClick = onExternalAction, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Call Number", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(onClick = { onCopy(entity.value) }, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Copy Number", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    IndexBucket.CODES -> {
+                        Button(onClick = { onCopy(entity.value) }, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Copy Code", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    IndexBucket.IMAGES -> {
+                        Button(onClick = onQuickPreview, modifier = Modifier.fillMaxWidth()) {
+                            Text("Quick Preview", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(onClick = onOpenEntity, modifier = Modifier.fillMaxWidth()) {
+                            Text("Open Photo in Chat", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    IndexBucket.FILES -> {
+                        Button(onClick = onQuickPreview, modifier = Modifier.fillMaxWidth()) {
+                            Text("Quick Preview", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(onClick = onOpenEntity, modifier = Modifier.fillMaxWidth()) {
+                            Text("View in Conversation", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    IndexBucket.FOLDERS -> {
+                        OutlinedButton(onClick = onOpenEntity, modifier = Modifier.fillMaxWidth()) {
+                            Text("Open Folder", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    IndexBucket.CHATS -> Unit
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SwipeableConversationRow(
+    conversation: Conversation,
+    sims: List<SimInfo>,
+    swipeLeftAction: SwipeAction,
+    swipeRightAction: SwipeAction,
+    onSwipe: (SwipeAction) -> Unit,
+    onClick: () -> Unit
+) {
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            when (value) {
+                SwipeToDismissBoxValue.EndToStart -> {
+                    if (swipeLeftAction != SwipeAction.NONE) onSwipe(swipeLeftAction)
+                    false
+                }
+                SwipeToDismissBoxValue.StartToEnd -> {
+                    if (swipeRightAction != SwipeAction.NONE) onSwipe(swipeRightAction)
+                    false
+                }
+                SwipeToDismissBoxValue.Settled -> false
+            }
+        }
+    )
+
+    SwipeToDismissBox(
+        state = dismissState,
+        backgroundContent = {
+            val isStart = dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd
+            val action = if (isStart) swipeRightAction else swipeLeftAction
+            val bgColor = when (action) {
+                SwipeAction.DELETE -> Color(0xFFB91C1C)
+                SwipeAction.ARCHIVE -> Color(0xFF0369A1)
+                SwipeAction.MARK_READ_UNREAD -> Color(0xFF047857)
+                else -> MaterialTheme.colorScheme.surfaceVariant
+            }
+            val icon = when (action) {
+                SwipeAction.DELETE -> Icons.Default.Delete
+                SwipeAction.ARCHIVE -> Icons.Default.Archive
+                else -> Icons.Default.MarkEmailRead
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(bgColor)
+                    .padding(horizontal = 24.dp),
+                contentAlignment = if (isStart) Alignment.CenterStart else Alignment.CenterEnd
+            ) {
+                Icon(icon, contentDescription = action.label, tint = Color.White)
+            }
+        }
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AvatarBadge(title = conversation.title, seed = conversation.id.hashCode())
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = conversation.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = if (conversation.unreadCount > 0) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (conversation.isPinned) {
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                Icons.Default.PushPin,
+                                contentDescription = "Pinned",
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        if (conversation.isVaultLocked) {
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                Icons.Default.Lock,
+                                contentDescription = "Vault Locked",
+                                modifier = Modifier.size(14.dp),
+                                tint = Color(0xFFF59E0B)
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            text = formatShortTime(conversation.lastMessageAtMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Spacer(Modifier.height(3.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (conversation.isVaultLocked) "Locked — authenticate to read"
+                            else conversation.draftText?.let { "Draft: $it" } ?: conversation.lastMessagePreview,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (conversation.unreadCount > 0) MaterialTheme.colorScheme.onSurface
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = if (conversation.unreadCount > 0) FontWeight.Medium else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (conversation.unreadCount > 0) {
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = conversation.unreadCount.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        conversation.lastSimSlot?.let { slot ->
+                            SimPillBadge(slotIndex = slot, sims = sims)
+                        }
+                        TransportBadge(transport = conversation.lastTransport)
+                        conversation.contactTag?.let { tag ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = tag,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

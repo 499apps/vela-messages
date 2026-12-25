@@ -1,0 +1,29 @@
+# Rust
+rust-core/target/
+**/target/
+Cargo.lock
+
+# Android / Gradle
+android-app/.gradle/
+android-app/build/
+android-app/app/build/
+android-app/local.properties
+android-app/keystore.properties
+android-app/release-keystore/
+android-app/.idea/
+*.iml
+*.apk
+*.aab
+*.keystore
+*.jks
+android-app/app/src/main/jniLibs/**/*.so
+release-dist/*.apk
+release-dist/*.aab
+release-dist/*.zip
+release-dist/mapping.txt
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+*.log

@@ -1,0 +1,8 @@
+{
+  "id": "org.velamessages.app",
+  "url": "https://github.com/499apps/vela-messages",
+  "author": "499apps",
+  "name": "Vela Messages",
+  "preferredApkIndex": 0,
+  "additionalSettings": "{\"includePrereleases\":false,\"apkFilterRegEx\":\"universal\\\\.apk$\",\"supportFixedAPKURL\":false}"
+}

@@ -1,0 +1,7 @@
+Initial v1.0.0 release of Vela Messages!
+- Pure-Rust core (SQLite WAL + FTS5, MLS E2EE, spam engine, backup/export, LAN sync)
+- Mechanical half-rotary thumb wheel with fidget-spinner inertia & velocity-matched haptics
+- Rich offline previews for Images, Files, PDFs, Addresses/Maps, Links, OTP/Tracking Codes, Emails, Phones & Folders
+- Smart Passbook, Biometric Vault, Regex Spam Shield, Dual-SIM pill toggle, Undo-Send & Scheduled Messages
+- Honest 3-mode GSMA RCS UP 2.7/3.0 architecture + Android 15+ 16 KB page alignment
+- MIT License (100% free, ad-free, open source)

@@ -1,0 +1,3 @@
+490b9a53c393f7dc53ce51efababf371911c493ea9d576720d0c16a075f5ceb0  vela-messages-v1.0.0-play.aab
+9a180f7300c00e56f5cc7092cc873f9d268432cfc9aef6b71fa71b2424deaacb  vela-messages-v1.0.0-universal.apk
+3f22d79aa87f38dee6caa330d8ee8fd97397ffa9f1d3037dae5a209d6b7e173f  upload_certificate.pem

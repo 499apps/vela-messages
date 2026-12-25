@@ -1,0 +1,22 @@
+[package]
+name = "msg-backup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+msg-domain.workspace = true
+msg-storage.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+argon2.workspace = true
+chacha20poly1305.workspace = true
+rand.workspace = true
+zeroize.workspace = true
+flate2.workspace = true
+quick-xml.workspace = true
+reqwest.workspace = true
+chrono.workspace = true
+base64.workspace = true
+tokio.workspace = true

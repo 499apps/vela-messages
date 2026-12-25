@@ -1,0 +1,13 @@
+[package]
+name = "msg-intelligence"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+msg-domain.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+regex.workspace = true
+chrono.workspace = true
+uuid.workspace = true

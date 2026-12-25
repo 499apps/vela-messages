@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Vela Messages — Free, Private, Rust-Powered Android Messaging</title>
+  <meta name="description" content="100% free, ad-free, zero-telemetry SMS/MMS/RCS Android messaging app built with Rust and Jetpack Compose. Mechanical rotary wheel, instant offline previews, MLS E2EE, MIT License." />
+  <style>
+    :root {
+      --bg: #05080f;
+      --surface: #0f172a;
+      --border: #1e293b;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --sky: #38bdf8;
+      --emerald: #34d399;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at 20% 0%, #0c2238 0%, var(--bg) 45%);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 32px 20px 80px; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 0 36px;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; font-weight: 800; font-size: 1.25rem; }
+    .brand img { width: 42px; height: 42px; border-radius: 10px; }
+    nav a {
+      color: var(--muted);
+      text-decoration: none;
+      margin-left: 20px;
+      font-size: 0.95rem;
+      font-weight: 500;
+    }
+    nav a:hover { color: var(--sky); }
+    .hero { text-align: center; padding: 24px 0 40px; }
+    .pill {
+      display: inline-block;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      color: var(--sky);
+      font-size: 0.85rem;
+      font-weight: 600;
+      margin-bottom: 18px;
+    }
+    h1 { font-size: clamp(2.2rem, 5vw, 3.6rem); line-height: 1.1; margin: 0 0 16px; letter-spacing: -0.02em; }
+    h1 span { color: var(--sky); }
+    .lead { max-width: 720px; margin: 0 auto 28px; color: var(--muted); font-size: 1.15rem; }
+    .cta-row { display: flex; justify-content: center; gap: 14px; flex-wrap: wrap; margin-bottom: 36px; }
+    .btn {
+      display: inline-block;
+      padding: 13px 26px;
+      border-radius: 12px;
+      font-weight: 700;
+      text-decoration: none;
+      font-size: 0.98rem;
+    }
+    .btn-primary { background: var(--sky); color: #05131f; }
+    .btn-secondary { background: var(--surface); color: var(--text); border: 1px solid var(--border); }
+    .hero-img { width: 100%; border-radius: 20px; border: 1px solid var(--border); box-shadow: 0 24px 80px rgba(0,0,0,0.6); }
+    .section-title { text-align: center; margin: 64px 0 28px; font-size: 1.9rem; }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 18px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 22px;
+    }
+    .card h3 { margin: 0 0 8px; color: var(--sky); font-size: 1.1rem; }
+    .card p { margin: 0; color: var(--muted); font-size: 0.95rem; }
+    .shots {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 20px;
+    }
+    .shots img {
+      width: 100%;
+      border-radius: 18px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+    }
+    footer {
+      margin-top: 72px;
+      padding-top: 28px;
+      border-top: 1px solid var(--border);
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+    footer a { color: var(--sky); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <img src="marketing/icon-512.png" alt="Vela Messages Icon" />
+        <span>Vela Messages</span>
+      </div>
+      <nav>
+        <a href="#features">Features</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="privacy.html">Privacy</a>
+        <a href="https://github.com/499apps/vela-messages">GitHub</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <span class="pill">v1.0.0 · Rust + Jetpack Compose · MIT License</span>
+      <h1>Messaging Built Like a <span>Precision Instrument</span></h1>
+      <p class="lead">
+        100% free, ad-free, zero-telemetry SMS/MMS/RCS for Android. Powered by an 8-crate pure-Rust engine,
+        a fidget-spinner half-rotary thumb wheel, instant offline previews, and MLS end-to-end encryption.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/499apps/vela-messages/releases/latest">Download APK (v1.0.0)</a>
+        <a class="btn btn-secondary" href="https://github.com/499apps/vela-messages">View Source on GitHub</a>
+      </div>
+      <img class="hero-img" src="marketing/hero-banner.png" alt="Vela Messages Hero Banner" />
+    </section>
+
+    <h2 id="features" class="section-title">Everything You Wished Android Messages Had</h2>
+    <div class="grid-3">
+      <div class="card">
+        <h3>Mechanical Rotary Wheel</h3>
+        <p>Right-edge thumb dial with freewheel ceramic inertia and velocity-matched linear-motor haptics across 9 indexed buckets.</p>
+      </div>
+      <div class="card">
+        <h3>Instant Offline Previews</h3>
+        <p>Photos, PDFs, spreadsheets, blueprint schematics, deterministic vector mini-maps, OTP codes &amp; tracking barcodes — zero network calls.</p>
+      </div>
+      <div class="card">
+        <h3>Pure-Rust Core &amp; MLS E2EE</h3>
+        <p>8-crate Rust engine via UniFFI with SQLite WAL + FTS5, RFC 9420 MLS encryption, and honest 3-mode GSMA RCS UP 2.7/3.0 support.</p>
+      </div>
+      <div class="card">
+        <h3>Smart Passbook &amp; OTP Vault</h3>
+        <p>Offline bank debit/credit summaries, bills due, package tracking, flight PNRs &amp; 1-tap OTP copy with configurable auto-delete.</p>
+      </div>
+      <div class="card">
+        <h3>Regex Spam Shield &amp; Dual-SIM</h3>
+        <p>ReDoS-bounded regex/wildcard filters, preset phishing packs, whitelist override, 1-tap SIM toggle &amp; undo-send countdown.</p>
+      </div>
+      <div class="card">
+        <h3>LAN Desktop Sync &amp; Exports</h3>
+        <p>QR-paired zero-CDN Wi-Fi web companion, encrypted <code>.velabak</code> archives, XML/JSON/CSV/HTML exports &amp; WebDAV sync.</p>
+      </div>
+    </div>
+
+    <h2 id="screenshots" class="section-title">See It in Action</h2>
+    <div class="shots">
+      <img src="marketing/screenshots/01_rotary_wheel.png" alt="Rotary Selector Wheel" />
+      <img src="marketing/screenshots/02_instant_previews.png" alt="Instant Offline Previews" />
+      <img src="marketing/screenshots/03_passbook_otp.png" alt="Offline Passbook and OTPs" />
+      <img src="marketing/screenshots/04_rcs_mls_vault.png" alt="RCS MLS E2EE and Vault" />
+      <img src="marketing/screenshots/05_spam_dual_sim.png" alt="Regex Spam Shield and Dual-SIM" />
+      <img src="marketing/screenshots/06_lan_sync_backup.png" alt="LAN Wi-Fi Sync and Exports" />
+    </div>
+
+    <footer>
+      <p>MIT Licensed — free for personal, educational, and commercial use.<br />
+      Built by <a href="https://github.com/499apps">499apps</a> · Contact: <a href="mailto:499.applications@gmail.com">499.applications@gmail.com</a> · <a href="privacy.html">Privacy Policy</a></p>
+    </footer>
+  </div>
+</body>
+</html>

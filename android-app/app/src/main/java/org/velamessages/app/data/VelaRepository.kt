@@ -1,0 +1,840 @@
+package org.velamessages.app.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import org.velamessages.app.BuildConfig
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import java.util.Calendar
+import java.util.UUID
+
+/**
+ * Single source of truth for Vela Messages state.
+ * Backed by reactive `StateFlow`s + `SharedPreferences` for settings, and delegates intelligence,
+ * spam evaluation, dedup keys, and exports through [VelaCoreBridge] ([RustEngineAdapter]).
+ */
+class VelaRepository(
+    val bridge: VelaCoreBridge = RustEngineAdapter(),
+    private val prefs: SharedPreferences? = null,
+    seedSampleData: Boolean = true
+) {
+    private val _conversations = MutableStateFlow<List<Conversation>>(emptyList())
+    val conversations: StateFlow<List<Conversation>> = _conversations.asStateFlow()
+
+    private val _messagesByConversation = MutableStateFlow<Map<String, List<Message>>>(emptyMap())
+    val messagesByConversation: StateFlow<Map<String, List<Message>>> = _messagesByConversation.asStateFlow()
+
+    private val _folders = MutableStateFlow(SeedData.defaultFolders())
+    val folders: StateFlow<List<CustomFolder>> = _folders.asStateFlow()
+
+    private val _customizations = MutableStateFlow<Map<String, ThreadCustomization>>(emptyMap())
+    val customizations: StateFlow<Map<String, ThreadCustomization>> = _customizations.asStateFlow()
+
+    private val _otps = MutableStateFlow<List<OtpExtract>>(emptyList())
+    val otps: StateFlow<List<OtpExtract>> = _otps.asStateFlow()
+
+    private val _passbookCards = MutableStateFlow<List<PassbookCard>>(emptyList())
+    val passbookCards: StateFlow<List<PassbookCard>> = _passbookCards.asStateFlow()
+
+    private val _spamRules = MutableStateFlow(SeedData.presetSpamRules())
+    val spamRules: StateFlow<List<SpamRule>> = _spamRules.asStateFlow()
+
+    private val _quarantine = MutableStateFlow<List<QuarantinedItem>>(emptyList())
+    val quarantine: StateFlow<List<QuarantinedItem>> = _quarantine.asStateFlow()
+
+    private val _whitelist = MutableStateFlow<Set<String>>(setOf("MERCURY", "GITHUB", "UPSINFO"))
+    val whitelist: StateFlow<Set<String>> = _whitelist.asStateFlow()
+
+    private val _scheduledMessages = MutableStateFlow<List<ScheduledMessage>>(emptyList())
+    val scheduledMessages: StateFlow<List<ScheduledMessage>> = _scheduledMessages.asStateFlow()
+
+    private val _pendingUndo = MutableStateFlow<Map<String, PendingUndoMessage>>(emptyMap())
+    val pendingUndo: StateFlow<Map<String, PendingUndoMessage>> = _pendingUndo.asStateFlow()
+
+    private val _sims = MutableStateFlow(SeedData.defaultSims())
+    val sims: StateFlow<List<SimInfo>> = _sims.asStateFlow()
+
+    private val _settings = MutableStateFlow(loadSettings())
+    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    private val _lanSyncState = MutableStateFlow(LanSyncState())
+    val lanSyncState: StateFlow<LanSyncState> = _lanSyncState.asStateFlow()
+
+    private val _syncProgress = MutableStateFlow(SyncProgress())
+    val syncProgress: StateFlow<SyncProgress> = _syncProgress.asStateFlow()
+
+    private val _rcsBridgeState = MutableStateFlow(
+        RcsBridgeState(
+            apiLevel = 0,
+            isSingleRegistrationPermissionGranted = false,
+            isSipDelegateSupported = false,
+            isSipDelegateRegistered = false,
+            statusSummary = "Checking device capability...",
+            detailReason = "AndroidSipDelegateBridge has not probed the device yet."
+        )
+    )
+    val rcsBridgeState: StateFlow<RcsBridgeState> = _rcsBridgeState.asStateFlow()
+
+    private val _indexedEntities = MutableStateFlow<List<IndexedEntity>>(emptyList())
+    val indexedEntities: StateFlow<List<IndexedEntity>> = _indexedEntities.asStateFlow()
+
+    private val _dedupKeys = mutableSetOf<String>()
+
+    init {
+        if (seedSampleData) {
+            val now = System.currentTimeMillis()
+            val (convs, msgs, cards) = SeedData.sampleData(now)
+            _conversations.value = convs
+            _messagesByConversation.value = msgs
+            _passbookCards.value = cards
+            _quarantine.value = SeedData.sampleQuarantine(now)
+            _otps.value = listOf(
+                OtpExtract(
+                    id = "otp_seed_1",
+                    messageId = "m_otp_1",
+                    conversationId = "conv_otp",
+                    code = "482917",
+                    serviceName = "GitHub",
+                    senderAddress = "GITHUB",
+                    createdAtMs = now - 120_000L,
+                    expiresAtMs = now + 8 * 60_000L
+                )
+            )
+            msgs.values.flatten().forEach { m ->
+                _dedupKeys.add(
+                    bridge.computeDedupKey(
+                        m.androidMsgId,
+                        normalizeAddress(m.senderAddress),
+                        m.timestamps.sentAtMs,
+                        m.direction,
+                        m.body
+                    )
+                )
+            }
+            rebuildEntityIndex()
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // SIMs & Settings
+    // ------------------------------------------------------------------------
+
+    fun updateSims(activeSims: List<SimInfo>) {
+        if (activeSims.isNotEmpty()) {
+            _sims.value = activeSims
+        }
+    }
+
+    fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        val updated = transform(_settings.value)
+        _settings.value = updated
+        persistSettings(updated)
+    }
+
+    fun updateRcsBridgeState(state: RcsBridgeState) {
+        _rcsBridgeState.value = state
+    }
+
+    fun updateLanSyncState(transform: (LanSyncState) -> LanSyncState) {
+        _lanSyncState.update(transform)
+    }
+
+    fun updateSyncProgress(progress: SyncProgress) {
+        _syncProgress.value = progress
+    }
+
+    // ------------------------------------------------------------------------
+    // Conversations & Filtering
+    // ------------------------------------------------------------------------
+
+    fun getOrCreateConversation(address: String, displayName: String? = null): Conversation {
+        val norm = normalizeAddress(address)
+        val existing = _conversations.value.firstOrNull { conv ->
+            !conv.isGroup && conv.participants.any { normalizeAddress(it) == norm }
+        }
+        if (existing != null) return existing
+
+        val newConv = Conversation(
+            id = "conv_${UUID.randomUUID().toString().take(8)}",
+            participants = listOf(address),
+            displayName = displayName,
+            category = InboxCategory.PERSONAL,
+            lastMessageAtMs = System.currentTimeMillis()
+        )
+        _conversations.update { listOf(newConv) + it }
+        return newConv
+    }
+
+    fun filterConversations(
+        category: InboxCategory? = null,
+        folderId: String? = null,
+        includeArchived: Boolean = false
+    ): List<Conversation> {
+        return _conversations.value
+            .filter { it.deletedAtMs == null }
+            .filter { if (includeArchived) true else !it.isArchived }
+            .filter { it.category != InboxCategory.SPAM }
+            .filter { conv ->
+                when {
+                    folderId != null -> conv.folderIds.contains(folderId)
+                    category != null -> conv.category == category
+                    else -> true
+                }
+            }
+            .sortedWith(
+                compareByDescending<Conversation> { it.isPinned }
+                    .thenBy { it.pinOrder ?: Long.MAX_VALUE }
+                    .thenByDescending { it.lastMessageAtMs }
+            )
+    }
+
+    fun applySwipeAction(conversationId: String, action: SwipeAction) {
+        when (action) {
+            SwipeAction.NONE -> Unit
+            SwipeAction.ARCHIVE -> _conversations.update { list ->
+                list.map { if (it.id == conversationId) it.copy(isArchived = !it.isArchived) else it }
+            }
+            SwipeAction.DELETE -> softDeleteConversation(conversationId)
+            SwipeAction.MARK_READ_UNREAD -> _conversations.update { list ->
+                list.map {
+                    if (it.id == conversationId) {
+                        it.copy(unreadCount = if (it.unreadCount > 0) 0 else 1)
+                    } else it
+                }
+            }
+            SwipeAction.PIN_TOGGLE -> togglePin(conversationId)
+            SwipeAction.MUTE_TOGGLE -> _conversations.update { list ->
+                list.map { if (it.id == conversationId) it.copy(isMuted = !it.isMuted) else it }
+            }
+            SwipeAction.MOVE_TO_VAULT -> _conversations.update { list ->
+                list.map { if (it.id == conversationId) it.copy(isVaultLocked = !it.isVaultLocked) else it }
+            }
+            SwipeAction.CALL -> Unit // Handled by UI layer launching ACTION_DIAL
+        }
+    }
+
+    fun togglePin(conversationId: String) {
+        _conversations.update { list ->
+            val maxOrder = list.mapNotNull { it.pinOrder }.maxOrNull() ?: 0L
+            list.map {
+                if (it.id == conversationId) {
+                    if (it.isPinned) it.copy(isPinned = false, pinOrder = null)
+                    else it.copy(isPinned = true, pinOrder = maxOrder + 1L)
+                } else it
+            }
+        }
+    }
+
+    fun markConversationRead(conversationId: String) {
+        _conversations.update { list ->
+            list.map { if (it.id == conversationId) it.copy(unreadCount = 0) else it }
+        }
+        _messagesByConversation.update { map ->
+            val msgs = map[conversationId] ?: return@update map
+            map + (conversationId to msgs.map { it.copy(isRead = true) })
+        }
+    }
+
+    fun softDeleteConversation(conversationId: String) {
+        val now = System.currentTimeMillis()
+        _conversations.update { list ->
+            list.map { if (it.id == conversationId) it.copy(deletedAtMs = now, isPinned = false) else it }
+        }
+    }
+
+    fun restoreConversation(conversationId: String) {
+        _conversations.update { list ->
+            list.map { if (it.id == conversationId) it.copy(deletedAtMs = null) else it }
+        }
+    }
+
+    fun emptyTrash() {
+        val trashedIds = _conversations.value.filter { it.deletedAtMs != null }.map { it.id }.toSet()
+        _conversations.update { list -> list.filter { it.deletedAtMs == null } }
+        _messagesByConversation.update { map -> map.filterKeys { it !in trashedIds } }
+    }
+
+    fun purgeExpiredTrashAndOtps(nowMs: Long = System.currentTimeMillis()) {
+        val thirtyDaysMs = 30L * 24L * 3600L * 1000L
+        val expiredConvIds = _conversations.value
+            .filter { it.deletedAtMs != null && nowMs - it.deletedAtMs > thirtyDaysMs }
+            .map { it.id }
+            .toSet()
+        if (expiredConvIds.isNotEmpty()) {
+            _conversations.update { list -> list.filter { it.id !in expiredConvIds } }
+            _messagesByConversation.update { map -> map.filterKeys { it !in expiredConvIds } }
+        }
+
+        val otpTtlMs = _settings.value.otpAutoDeleteHours.toLong() * 3600L * 1000L
+        if (otpTtlMs > 0L) {
+            val expiredOtpMsgIds = _otps.value
+                .filter { nowMs - it.createdAtMs > otpTtlMs }
+                .map { it.messageId }
+                .toSet()
+            if (expiredOtpMsgIds.isNotEmpty()) {
+                _otps.update { list -> list.filter { it.messageId !in expiredOtpMsgIds } }
+                _messagesByConversation.update { map ->
+                    map.mapValues { (_, msgs) -> msgs.filter { it.id !in expiredOtpMsgIds } }
+                }
+            }
+        }
+    }
+
+    fun updateDraft(conversationId: String, draft: String) {
+        _conversations.update { list ->
+            list.map { if (it.id == conversationId) it.copy(draftText = draft.ifEmpty { null }) else it }
+        }
+    }
+
+    fun updateContactTag(conversationId: String, tag: String?) {
+        _conversations.update { list ->
+            list.map { if (it.id == conversationId) it.copy(contactTag = tag?.takeIf(String::isNotBlank)) else it }
+        }
+    }
+
+    fun assignFolder(conversationId: String, folderId: String, assign: Boolean) {
+        _conversations.update { list ->
+            list.map { conv ->
+                if (conv.id != conversationId) conv
+                else {
+                    val updated = if (assign) (conv.folderIds + folderId).distinct()
+                    else conv.folderIds.filter { it != folderId }
+                    conv.copy(folderIds = updated)
+                }
+            }
+        }
+    }
+
+    fun createFolder(name: String, colorArgb: Long = 0xFF38BDF8L): CustomFolder {
+        val folder = CustomFolder(
+            name = name.trim(),
+            colorArgb = colorArgb,
+            sortOrder = _folders.value.size
+        )
+        _folders.update { it + folder }
+        return folder
+    }
+
+    fun updateThreadCustomization(customization: ThreadCustomization) {
+        _customizations.update { it + (customization.conversationId to customization) }
+    }
+
+    fun customizationFor(conversationId: String): ThreadCustomization =
+        _customizations.value[conversationId] ?: ThreadCustomization(conversationId)
+
+    // ------------------------------------------------------------------------
+    // Incoming & Outgoing Messages
+    // ------------------------------------------------------------------------
+
+    /**
+     * Inserts an incoming SMS/MMS/RCS message while preserving true origin `sentAtMs` separately
+     * from device arrival `receivedAtMs`, deduplicating, evaluating spam rules, extracting OTPs,
+     * and generating offline Passbook cards.
+     *
+     * @return Pair(savedMessage, optionalOtpExtract) or null if deduplicated or quarantined.
+     */
+    fun onIncomingSms(
+        senderAddress: String,
+        body: String,
+        sentAtMs: Long,
+        receivedAtMs: Long,
+        simSubscriptionId: Int?,
+        simSlot: Int?,
+        androidMsgId: Long? = null,
+        transport: MessageTransport = MessageTransport.SMS,
+        isRead: Boolean = false
+    ): Pair<Message, OtpExtract?>? {
+        val dedup = bridge.computeDedupKey(
+            androidMsgId,
+            normalizeAddress(senderAddress),
+            sentAtMs,
+            MessageDirection.INCOMING,
+            body
+        )
+        if (!_dedupKeys.add(dedup)) {
+            return null
+        }
+
+        val conv = getOrCreateConversation(senderAddress)
+        val msg = Message(
+            conversationId = conv.id,
+            androidMsgId = androidMsgId,
+            senderAddress = senderAddress,
+            body = body,
+            direction = MessageDirection.INCOMING,
+            status = MessageStatus.DELIVERED,
+            transport = transport,
+            timestamps = TimestampInfo(sentAtMs = sentAtMs, receivedAtMs = receivedAtMs),
+            simSubscriptionId = simSubscriptionId,
+            simSlot = simSlot,
+            isRead = isRead,
+            dedupKey = dedup
+        )
+
+        val verdict = bridge.evaluateSpam(senderAddress, body, _spamRules.value, _whitelist.value)
+        if (verdict.isSpam) {
+            _quarantine.update { listOf(QuarantinedItem(msg, verdict)) + it }
+            return null
+        }
+
+        val detectedCategory = if (conv.categoryManualOverride) {
+            conv.category
+        } else {
+            bridge.classifyCategory(senderAddress, body)
+        }
+
+        _messagesByConversation.update { map ->
+            val current = map[conv.id].orEmpty()
+            map + (conv.id to (current + msg).sortedBy { it.timestamps.receivedAtMs })
+        }
+
+        _conversations.update { list ->
+            list.map {
+                if (it.id == conv.id) {
+                    it.copy(
+                        category = detectedCategory,
+                        unreadCount = if (isRead) it.unreadCount else it.unreadCount + 1,
+                        lastMessageId = msg.id,
+                        lastMessagePreview = body,
+                        lastMessageAtMs = maxOf(it.lastMessageAtMs, receivedAtMs),
+                        lastSimSlot = simSlot ?: it.lastSimSlot,
+                        lastTransport = transport,
+                        deletedAtMs = null
+                    )
+                } else it
+            }
+        }
+
+        val otp = bridge.extractOtp(senderAddress, body, msg.id, conv.id)
+        if (otp != null) {
+            _otps.update { listOf(otp) + it }
+        }
+
+        val card = bridge.extractPassbookCard(senderAddress, body, msg.id, conv.id, sentAtMs)
+        if (card != null) {
+            _passbookCards.update { listOf(card) + it }
+        }
+
+        rebuildEntityIndex()
+        return Pair(msg, otp)
+    }
+
+    fun queueOutgoingMessage(
+        conversationId: String,
+        body: String,
+        sim: SimInfo?,
+        transport: MessageTransport,
+        pendingUndo: Boolean,
+        attachments: List<Attachment> = emptyList()
+    ): Message {
+        val conv = _conversations.value.first { it.id == conversationId }
+        val now = System.currentTimeMillis()
+        val msg = Message(
+            conversationId = conversationId,
+            senderAddress = "Me",
+            recipientAddresses = conv.participants,
+            body = body,
+            direction = MessageDirection.OUTGOING,
+            status = if (pendingUndo) MessageStatus.PENDING_DELAY else MessageStatus.SENDING,
+            transport = transport,
+            timestamps = TimestampInfo(sentAtMs = now, receivedAtMs = now),
+            simSubscriptionId = sim?.subscriptionId,
+            simSlot = sim?.slotIndex,
+            isRead = true,
+            attachments = attachments
+        )
+
+        _messagesByConversation.update { map ->
+            map + (conversationId to (map[conversationId].orEmpty() + msg))
+        }
+        _conversations.update { list ->
+            list.map {
+                if (it.id == conversationId) {
+                    it.copy(
+                        lastMessageId = msg.id,
+                        lastMessagePreview = body,
+                        lastMessageAtMs = now,
+                        lastSimSlot = sim?.slotIndex ?: it.lastSimSlot,
+                        lastTransport = transport,
+                        draftText = null
+                    )
+                } else it
+            }
+        }
+        rebuildEntityIndex()
+        return msg
+    }
+
+    fun updateMessageStatus(messageId: String, status: MessageStatus, error: String? = null) {
+        _messagesByConversation.update { map ->
+            map.mapValues { (_, list) ->
+                list.map { m ->
+                    if (m.id == messageId) m.copy(status = status, errorMessage = error) else m
+                }
+            }
+        }
+    }
+
+    fun cancelPendingMessage(messageId: String) {
+        _pendingUndo.update { it - messageId }
+        _messagesByConversation.update { map ->
+            map.mapValues { (_, list) -> list.filter { it.id != messageId } }
+        }
+    }
+
+    fun setPendingUndo(info: PendingUndoMessage?) {
+        if (info == null) return
+        _pendingUndo.update { it + (info.messageId to info) }
+    }
+
+    fun clearPendingUndo(messageId: String) {
+        _pendingUndo.update { it - messageId }
+    }
+
+    fun addReaction(conversationId: String, messageId: String, emoji: String, sender: String = "Me") {
+        _messagesByConversation.update { map ->
+            val msgs = map[conversationId] ?: return@update map
+            val updated = msgs.map { m ->
+                if (m.id != messageId) m
+                else {
+                    val existing = m.reactions.firstOrNull { it.sender == sender && it.emoji == emoji }
+                    val newReactions = if (existing != null) {
+                        m.reactions.filter { it.id != existing.id }
+                    } else {
+                        m.reactions + Reaction(
+                            messageId = messageId,
+                            emoji = emoji,
+                            sender = sender,
+                            source = ReactionSource.RCS_UP27
+                        )
+                    }
+                    m.copy(reactions = newReactions)
+                }
+            }
+            map + (conversationId to updated)
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Search (Global & In-Thread)
+    // ------------------------------------------------------------------------
+
+    fun search(query: SearchQuery): List<SearchHit> {
+        val needle = query.text.trim().lowercase()
+        val convMap = _conversations.value.associateBy { it.id }
+        val results = mutableListOf<SearchHit>()
+
+        for ((convId, messages) in _messagesByConversation.value) {
+            if (query.conversationId != null && convId != query.conversationId) continue
+            val conv = convMap[convId] ?: continue
+            if (conv.deletedAtMs != null) continue
+            if (query.category != null && conv.category != query.category) continue
+            if (query.folderId != null && query.folderId !in conv.folderIds) continue
+
+            for (msg in messages) {
+                if (query.simSlot != null && msg.simSlot != query.simSlot) continue
+                if (query.hasMedia && msg.attachments.isEmpty()) continue
+                if (query.hasLink && !URL_REGEX.containsMatchIn(msg.body)) continue
+                if (needle.isNotEmpty() && !msg.body.lowercase().contains(needle) &&
+                    !conv.title.lowercase().contains(needle)
+                ) {
+                    continue
+                }
+                results.add(
+                    SearchHit(
+                        messageId = msg.id,
+                        conversationId = convId,
+                        conversationTitle = conv.title,
+                        senderAddress = msg.senderAddress,
+                        snippet = msg.body.take(120),
+                        sentAtMs = msg.timestamps.sentAtMs,
+                        simSlot = msg.simSlot,
+                        transport = msg.transport
+                    )
+                )
+            }
+        }
+        return results.sortedByDescending { it.sentAtMs }
+    }
+
+    // ------------------------------------------------------------------------
+    // Internal Entity Indexing (Folders, Files, Addresses, Links, Codes)
+    // ------------------------------------------------------------------------
+
+    fun rebuildEntityIndex() {
+        val convMap = _conversations.value.associateBy { it.id }
+        val collected = mutableListOf<IndexedEntity>()
+        for ((convId, messages) in _messagesByConversation.value) {
+            val conv = convMap[convId] ?: continue
+            if (conv.deletedAtMs != null || conv.isVaultLocked || conv.category == InboxCategory.SPAM) continue
+            for (msg in messages) {
+                collected.addAll(bridge.extractIndexedEntities(msg, conv.title))
+            }
+        }
+        _indexedEntities.value = collected
+    }
+
+    fun searchIndexedBucket(bucket: IndexBucket, query: String): List<IndexedEntity> {
+        if (bucket == IndexBucket.CHATS) return emptyList()
+        if (bucket == IndexBucket.FOLDERS) {
+            val q = query.trim().lowercase()
+            return _folders.value
+                .filter { q.isEmpty() || it.name.lowercase().contains(q) }
+                .map { folder ->
+                    val count = _conversations.value.count {
+                        it.deletedAtMs == null && folder.id in it.folderIds
+                    }
+                    IndexedEntity(
+                        id = "ent_folder_${folder.id}",
+                        messageId = "",
+                        conversationId = folder.id,
+                        conversationTitle = folder.name,
+                        bucket = IndexBucket.FOLDERS,
+                        value = folder.name,
+                        displayLabel = "$count conversation${if (count == 1) "" else "s"}",
+                        contextSnippet = "Custom folder · tap to filter chats",
+                        timestampMs = folder.createdAtMs,
+                        score = count.toFloat() + 1f
+                    )
+                }
+        }
+        return bridge.rankIndexedEntities(_indexedEntities.value, bucket, query)
+    }
+
+    fun indexBucketCounts(): Map<IndexBucket, Int> {
+        val ents = _indexedEntities.value
+        val activeChats = _conversations.value.count { it.deletedAtMs == null && !it.isArchived && it.category != InboxCategory.SPAM }
+        return mapOf(
+            IndexBucket.CHATS to activeChats,
+            IndexBucket.FOLDERS to _folders.value.size,
+            IndexBucket.IMAGES to ents.count { it.bucket == IndexBucket.IMAGES },
+            IndexBucket.FILES to ents.count { it.bucket == IndexBucket.FILES },
+            IndexBucket.ADDRESSES to ents.count { it.bucket == IndexBucket.ADDRESSES },
+            IndexBucket.LINKS to ents.count { it.bucket == IndexBucket.LINKS },
+            IndexBucket.CODES to ents.count { it.bucket == IndexBucket.CODES },
+            IndexBucket.EMAILS to ents.count { it.bucket == IndexBucket.EMAILS },
+            IndexBucket.PHONES to ents.count { it.bucket == IndexBucket.PHONES }
+        )
+    }
+
+    fun indexedEntitiesForMessage(messageId: String): List<IndexedEntity> =
+        _indexedEntities.value.filter { it.messageId == messageId }
+
+    fun folderPreviewConversations(folderId: String, limit: Int = 3): List<Conversation> =
+        _conversations.value
+            .filter { it.deletedAtMs == null && it.category != InboxCategory.SPAM && folderId in it.folderIds }
+            .sortedByDescending { it.lastMessageAtMs }
+            .take(limit)
+
+    fun softDeleteMessage(conversationId: String, messageId: String) {
+        _messagesByConversation.update { map ->
+            val updated = map[conversationId]?.filterNot { it.id == messageId }.orEmpty()
+            map + (conversationId to updated)
+        }
+        rebuildEntityIndex()
+    }
+
+    // ------------------------------------------------------------------------
+    // Passbook, Spam, Quarantine & Scheduling
+    // ------------------------------------------------------------------------
+
+    fun dismissPassbookCard(cardId: String) {
+        _passbookCards.update { list ->
+            list.map { if (it.id == cardId) it.copy(isDismissed = true) else it }
+        }
+    }
+
+    fun monthlySpendSummary(currency: String = "USD"): MonthlySpendSummary {
+        val cal = Calendar.getInstance()
+        val txns = _passbookCards.value
+            .filter { !it.isDismissed }
+            .mapNotNull { it.payload as? PassbookPayload.BankTransaction }
+            .filter { it.currency.equals(currency, ignoreCase = true) }
+        val debit = txns.filter { it.direction == TransactionDirection.DEBIT }.sumOf { it.amount }
+        val credit = txns.filter { it.direction == TransactionDirection.CREDIT }.sumOf { it.amount }
+        return MonthlySpendSummary(
+            year = cal.get(Calendar.YEAR),
+            month = cal.get(Calendar.MONTH) + 1,
+            currency = currency,
+            totalDebit = debit,
+            totalCredit = credit,
+            transactionCount = txns.size
+        )
+    }
+
+    fun addSpamRule(rule: SpamRule) {
+        _spamRules.update { listOf(rule) + it }
+    }
+
+    fun toggleSpamRule(ruleId: String) {
+        _spamRules.update { list ->
+            list.map { if (it.id == ruleId) it.copy(enabled = !it.enabled) else it }
+        }
+    }
+
+    fun deleteSpamRule(ruleId: String) {
+        _spamRules.update { list -> list.filter { it.id != ruleId } }
+    }
+
+    fun toggleSpamPresetPack(pack: SpamPresetPack, enabled: Boolean) {
+        _spamRules.update { list ->
+            list.map { if (it.presetPack == pack) it.copy(enabled = enabled) else it }
+        }
+        updateSettings { s ->
+            val packs = if (enabled) s.enabledSpamPacks + pack else s.enabledSpamPacks - pack
+            s.copy(enabledSpamPacks = packs)
+        }
+    }
+
+    fun notSpamAndWhitelist(item: QuarantinedItem) {
+        val norm = normalizeAddress(item.message.senderAddress)
+        _whitelist.update { it + norm }
+        _quarantine.update { list -> list.filter { it.message.id != item.message.id } }
+
+        val conv = getOrCreateConversation(item.message.senderAddress)
+        _messagesByConversation.update { map ->
+            map + (conv.id to (map[conv.id].orEmpty() + item.message).sortedBy { it.timestamps.receivedAtMs })
+        }
+        _conversations.update { list ->
+            list.map {
+                if (it.id == conv.id) {
+                    it.copy(
+                        category = InboxCategory.PERSONAL,
+                        categoryManualOverride = true,
+                        lastMessagePreview = item.message.body,
+                        lastMessageAtMs = maxOf(it.lastMessageAtMs, item.message.timestamps.receivedAtMs),
+                        unreadCount = it.unreadCount + 1
+                    )
+                } else it
+            }
+        }
+    }
+
+    fun markConversationAsSpam(conversationId: String) {
+        val conv = _conversations.value.firstOrNull { it.id == conversationId } ?: return
+        val sender = conv.participants.firstOrNull() ?: return
+        addSpamRule(
+            SpamRule(
+                name = "Blocked $sender",
+                kind = SpamRuleKind.EXACT_SENDER,
+                target = SpamTargetField.SENDER,
+                pattern = sender
+            )
+        )
+        _conversations.update { list ->
+            list.map { if (it.id == conversationId) it.copy(category = InboxCategory.SPAM, isPinned = false) else it }
+        }
+    }
+
+    fun addWhitelistEntry(address: String) {
+        val norm = normalizeAddress(address)
+        if (norm.isNotEmpty()) _whitelist.update { it + norm }
+    }
+
+    fun removeWhitelistEntry(address: String) {
+        _whitelist.update { it - address }
+    }
+
+    fun scheduleMessage(scheduled: ScheduledMessage) {
+        _scheduledMessages.update { listOf(scheduled) + it }
+    }
+
+    fun getDueScheduledMessages(nowMs: Long = System.currentTimeMillis()): List<ScheduledMessage> {
+        return _scheduledMessages.value.filter { it.isActive && it.scheduledForMs <= nowMs }
+    }
+
+    fun markScheduledDispatched(id: String, nowMs: Long = System.currentTimeMillis()) {
+        _scheduledMessages.update { list ->
+            list.map { s ->
+                if (s.id != id) s
+                else {
+                    when (s.recurrence) {
+                        Recurrence.ONCE -> s.copy(isActive = false, lastSentAtMs = nowMs)
+                        Recurrence.DAILY -> s.copy(scheduledForMs = s.scheduledForMs + 86_400_000L, lastSentAtMs = nowMs)
+                        Recurrence.WEEKLY -> s.copy(scheduledForMs = s.scheduledForMs + 7 * 86_400_000L, lastSentAtMs = nowMs)
+                        Recurrence.MONTHLY -> s.copy(scheduledForMs = s.scheduledForMs + 30L * 86_400_000L, lastSentAtMs = nowMs)
+                        Recurrence.YEARLY -> s.copy(scheduledForMs = s.scheduledForMs + 365L * 86_400_000L, lastSentAtMs = nowMs)
+                    }
+                }
+            }
+        }
+    }
+
+    fun runExport(format: ExportFormat): ExportResult {
+        return bridge.exportConversations(format, _conversations.value, _messagesByConversation.value)
+    }
+
+    fun markOtpCopied(otpCode: String) {
+        _otps.update { list ->
+            list.map { if (it.code == otpCode) it.copy(wasCopied = true) else it }
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Settings Persistence (SharedPreferences)
+    // ------------------------------------------------------------------------
+
+    private fun loadSettings(): AppSettings {
+        val p = prefs ?: return AppSettings()
+        return AppSettings(
+            themeMode = runCatching { ThemeMode.valueOf(p.getString("theme_mode", "DARK")!!) }.getOrDefault(ThemeMode.DARK),
+            amoledBlack = p.getBoolean("amoled_black", true),
+            dynamicColor = p.getBoolean("dynamic_color", false),
+            fontChoice = runCatching { FontChoice.valueOf(p.getString("font_choice", "DEFAULT")!!) }.getOrDefault(FontChoice.DEFAULT),
+            fontScale = p.getFloat("font_scale", 1.0f),
+            swipeLeftAction = runCatching { SwipeAction.valueOf(p.getString("swipe_left", "ARCHIVE")!!) }.getOrDefault(SwipeAction.ARCHIVE),
+            swipeRightAction = runCatching { SwipeAction.valueOf(p.getString("swipe_right", "MARK_READ_UNREAD")!!) }.getOrDefault(SwipeAction.MARK_READ_UNREAD),
+            undoSendSeconds = p.getInt("undo_send_secs", 5),
+            otpAutoDeleteHours = p.getInt("otp_auto_delete_hrs", 24),
+            mmsCompressionCapKb = p.getInt("mms_cap_kb", 600),
+            lockScreenRedaction = runCatching { LockScreenRedaction.valueOf(p.getString("redaction", "SENDER_ONLY")!!) }.getOrDefault(LockScreenRedaction.SENDER_ONLY),
+            vaultPassphraseConfigured = p.getBoolean("vault_pass_set", false),
+            rcsDirectImsServer = p.getString("rcs_ims_server", "").orEmpty(),
+            rcsDirectImsUser = p.getString("rcs_ims_user", "").orEmpty(),
+            rcsDirectImsEnabled = p.getBoolean("rcs_ims_enabled", false),
+            rcsMlsE2eeEnabled = p.getBoolean("rcs_mls_enabled", true),
+            webDavUrl = p.getString("webdav_url", "").orEmpty(),
+            webDavUsername = p.getString("webdav_user", "").orEmpty(),
+            webDavAutoSync = p.getBoolean("webdav_auto", false)
+        )
+    }
+
+    private fun persistSettings(s: AppSettings) {
+        prefs?.edit()?.apply {
+            putString("theme_mode", s.themeMode.name)
+            putBoolean("amoled_black", s.amoledBlack)
+            putBoolean("dynamic_color", s.dynamicColor)
+            putString("font_choice", s.fontChoice.name)
+            putFloat("font_scale", s.fontScale)
+            putString("swipe_left", s.swipeLeftAction.name)
+            putString("swipe_right", s.swipeRightAction.name)
+            putInt("undo_send_secs", s.undoSendSeconds)
+            putInt("otp_auto_delete_hrs", s.otpAutoDeleteHours)
+            putInt("mms_cap_kb", s.mmsCompressionCapKb)
+            putString("redaction", s.lockScreenRedaction.name)
+            putBoolean("vault_pass_set", s.vaultPassphraseConfigured)
+            putString("rcs_ims_server", s.rcsDirectImsServer)
+            putString("rcs_ims_user", s.rcsDirectImsUser)
+            putBoolean("rcs_ims_enabled", s.rcsDirectImsEnabled)
+            putBoolean("rcs_mls_enabled", s.rcsMlsE2eeEnabled)
+            putString("webdav_url", s.webDavUrl)
+            putString("webdav_user", s.webDavUsername)
+            putBoolean("webdav_auto", s.webDavAutoSync)
+            apply()
+        }
+    }
+
+    companion object {
+        private val URL_REGEX = Regex("https?://\\S+|www\\.\\S+", RegexOption.IGNORE_CASE)
+
+        fun create(context: Context): VelaRepository {
+            val prefs = context.getSharedPreferences("vela_settings", Context.MODE_PRIVATE)
+            val adapter = RustEngineAdapter()
+            val dbPath = java.io.File(context.filesDir, "vela_messages.db").absolutePath
+            adapter.attachRustEngine(dbPath)
+            return VelaRepository(adapter, prefs, seedSampleData = BuildConfig.DEBUG)
+        }
+    }
+}

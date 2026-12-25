@@ -1,0 +1,24 @@
+Vela Messages is a 100% free, ad-free, zero-telemetry Android messaging app powered by a pure-Rust engine (SQLite WAL + FTS5 + MLS E2EE) and a crisp Material 3 Jetpack Compose interface.
+
+Zero ads. Zero tracking. Zero cloud accounts. Zero AI bloat. Completely open source under the permissive MIT License.
+
+WHY VELA MESSAGES?
+• Mechanical Half-Rotary Thumb Wheel: Spin smoothly with fidget-spinner inertia and velocity-matched linear-motor haptics to jump straight into Chats, Folders, Images, Files, Addresses, Links, Codes, Emails, or Phones.
+• Instant Offline Previews: View downsampled local photos, PDF page thumbnails, spreadsheet/blueprint document sheets, deterministic offline vector mini-maps for street addresses & map links, spaced OTP digits, and tracking barcodes — all without a single network request.
+• Smart Offline Passbook & OTP Vault: Automatically surfaces bank debit/credit summaries, bills due, package tracking, and flight PNRs. One-tap OTP copy from notifications with configurable auto-delete.
+• Biometric Encrypted Vault: Lock sensitive conversations behind Argon2id + ChaCha20-Poly1305 encryption and Android BiometricPrompt.
+• Honest 3-Mode GSMA RCS UP 2.7/3.0 Architecture: Probes Android SipDelegateManager (API 31+) honestly, supports optional Direct IMS/SIP/MSRP over TLS, and provides pure-Rust RFC 9420 MLS end-to-end encryption (mls-rs) with seamless SMS/MMS fallback.
+• Power-User Spam Defense: Block unwanted senders with Exact, Prefix, Keyword, Wildcard, or ReDoS-bounded Regex rules, preset phishing/promo/political packs, and whitelist overrides.
+• 1-Tap Dual-SIM & True Timestamps: Switch SIMs directly beside the Send button and inspect both origin SMSC sent time and device received time (highlighting delayed messages).
+• Scheduled & Undo-Send: Queue one-time or recurring messages and cancel accidental sends with a configurable countdown.
+• Local Wi-Fi Desktop Sync: Pair your desktop browser over local Wi-Fi with a QR code — embedded zero-CDN companion server running directly inside the app.
+• Open Backups & Exports: Encrypted .velabak backups plus SMS Backup & Restore XML, JSON, CSV, printable HTML, and optional WebDAV sync.
+• Unlimited Pinned Chats, Custom Folders & 30-Day Trash Bin.
+• True AMOLED Pure Black Theme, Material You dynamic colors, custom fonts & bubble styling.
+
+PRIVACY FIRST
+All message indexing, spam filtering, OTP extraction, Passbook cards, and file previews run 100% locally on your device. Your messages never touch a third-party server.
+
+Developer & Support: 499.applications@gmail.com
+Source & Releases: https://github.com/499apps/vela-messages
+License: MIT (free for personal & commercial use)

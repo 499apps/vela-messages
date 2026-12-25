@@ -1,0 +1,66 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/msg-domain",
+    "crates/msg-storage",
+    "crates/msg-intelligence",
+    "crates/msg-spam",
+    "crates/msg-rcs",
+    "crates/msg-backup",
+    "crates/msg-lan-sync",
+    "crates/msg-ffi",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+# Core serialization / error / time
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1.11", features = ["v4", "serde"] }
+base64 = "0.22"
+hex = "0.4"
+regex = "1.11"
+tracing = "0.1"
+
+# Async / networking (strictly pure-Rust TLS via rustls - zero OpenSSL/aws-lc-sys)
+tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "fs"] }
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+axum = { version = "0.8", features = ["ws", "json"] }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "handshake"] }
+tower-http = { version = "0.6", features = ["cors"] }
+
+# Pure-Rust crypto
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+sha2 = "0.10"
+md-5 = "0.10"
+rand = "0.8"
+zeroize = { version = "1.8", features = ["derive"] }
+
+# Compression & XML
+flate2 = "1.0"
+quick-xml = { version = "0.37", features = ["serialize"] }
+
+# Storage
+rusqlite = { version = "0.32", features = ["bundled", "chrono", "serde_json"] }
+
+# UniFFI
+uniffi = { version = "0.28" }
+
+# Internal crates
+msg-domain = { path = "crates/msg-domain" }
+msg-storage = { path = "crates/msg-storage" }
+msg-intelligence = { path = "crates/msg-intelligence" }
+msg-spam = { path = "crates/msg-spam" }
+msg-rcs = { path = "crates/msg-rcs" }
+msg-backup = { path = "crates/msg-backup" }
+msg-lan-sync = { path = "crates/msg-lan-sync" }

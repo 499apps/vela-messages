@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">Vela Messages</string>
+
+    <!-- Notification Channels -->
+    <string name="channel_messages_name">Messages</string>
+    <string name="channel_messages_desc">Standard incoming SMS, MMS, and RCS messages</string>
+    <string name="channel_otp_name">One-Time Passwords (OTP)</string>
+    <string name="channel_otp_desc">Verification codes with 1-tap Copy action</string>
+    <string name="channel_reminders_name">Unread Reminders</string>
+    <string name="channel_reminders_desc">Repeat alerts for unread or VIP conversations</string>
+    <string name="channel_lan_sync_name">LAN Wi-Fi Sync</string>
+    <string name="channel_lan_sync_desc">Active local Wi-Fi browser companion server status</string>
+    <string name="channel_vault_name">Vault Messages</string>
+    <string name="channel_vault_desc">Redacted notifications for biometric-locked chats</string>
+
+    <!-- Actions -->
+    <string name="action_copy_code">Copy Code</string>
+    <string name="action_mark_read">Mark Read</string>
+    <string name="action_stop_lan_sync">Stop Server</string>
+
+    <!-- Default SMS Role -->
+    <string name="default_sms_banner_title">Set Vela Messages as default SMS app</string>
+    <string name="default_sms_banner_body">Required on Android to receive, send, and organize SMS/MMS with zero tracking.</string>
+    <string name="default_sms_banner_cta">Set Default</string>
+</resources>

@@ -1,0 +1,273 @@
+package org.velamessages.app
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.velamessages.app.data.Attachment
+import org.velamessages.app.data.InboxCategory
+import org.velamessages.app.data.IndexBucket
+import org.velamessages.app.data.MessageTransport
+import org.velamessages.app.data.SimInfo
+import org.velamessages.app.data.SpamRule
+import org.velamessages.app.data.SpamRuleKind
+import org.velamessages.app.data.SpamTargetField
+import org.velamessages.app.data.SwipeAction
+import org.velamessages.app.data.TimestampInfo
+import org.velamessages.app.data.VelaRepository
+import org.velamessages.app.data.buildLanPairingUri
+import org.velamessages.app.data.nextSimToggle
+import org.velamessages.app.data.normalizeAddress
+import org.velamessages.app.ui.components.extractAddressPreviewMeta
+import org.velamessages.app.ui.components.extractLinkPreviewMeta
+import org.velamessages.app.ui.components.fileExtensionBadge
+import org.velamessages.app.ui.components.formatByteSize
+import org.velamessages.app.ui.components.isRealLocalUri
+
+class VelaAppUnitTest {
+
+    @Test
+    fun swipeActionUpdatesConversationState() {
+        val repo = VelaRepository(seedSampleData = true)
+        val first = repo.filterConversations().first()
+
+        assertFalse(first.isArchived)
+        repo.applySwipeAction(first.id, SwipeAction.ARCHIVE)
+        val archived = repo.conversations.value.first { it.id == first.id }
+        assertTrue(archived.isArchived)
+
+        repo.applySwipeAction(first.id, SwipeAction.ARCHIVE)
+        val restored = repo.conversations.value.first { it.id == first.id }
+        assertFalse(restored.isArchived)
+
+        repo.applySwipeAction(first.id, SwipeAction.MARK_READ_UNREAD)
+        val toggledUnread = repo.conversations.value.first { it.id == first.id }
+        assertTrue(toggledUnread.unreadCount != first.unreadCount)
+    }
+
+    @Test
+    fun dualSimToggleCyclesCleanly() {
+        val sims = listOf(
+            SimInfo(10, 0, "Personal", "T-Mobile", 0xFF38BDF8L),
+            SimInfo(20, 1, "Work", "Verizon", 0xFFF59E0BL)
+        )
+        assertEquals(20, nextSimToggle(sims, 10)?.subscriptionId)
+        assertEquals(10, nextSimToggle(sims, 20)?.subscriptionId)
+        assertEquals(10, nextSimToggle(sims, null)?.subscriptionId)
+        assertNull(nextSimToggle(emptyList(), 10))
+    }
+
+    @Test
+    fun lanPairingUriFormatsCleanly() {
+        assertEquals(
+            "http://192.168.1.50:8765/#pair=abcdef123456",
+            buildLanPairingUri("http://192.168.1.50:8765/", "abcdef123456")
+        )
+        assertEquals(
+            "http://192.168.1.50:8765/#pair=xyz",
+            buildLanPairingUri("http://192.168.1.50:8765", "xyz")
+        )
+    }
+
+    @Test
+    fun repositoryFilteringCategoriesAndFoldersWork() {
+        val repo = VelaRepository(seedSampleData = true)
+        val all = repo.filterConversations()
+        assertTrue(all.isNotEmpty())
+
+        val otpOnly = repo.filterConversations(category = InboxCategory.OTP)
+        assertTrue(otpOnly.all { it.category == InboxCategory.OTP })
+
+        val familyOnly = repo.filterConversations(folderId = "folder_family")
+        assertTrue(familyOnly.all { "folder_family" in it.folderIds })
+    }
+
+    @Test
+    fun incomingSmsPreservesOriginTimestampAndExtractsOtp() {
+        val repo = VelaRepository(seedSampleData = false)
+        val sent = 1_700_000_000_000L
+        val received = sent + 180_000L
+
+        val result = repo.onIncomingSms(
+            senderAddress = "ACMEBANK",
+            body = "Your verification code is 739104. Valid for 10 min.",
+            sentAtMs = sent,
+            receivedAtMs = received,
+            simSubscriptionId = 1,
+            simSlot = 0
+        )
+
+        assertNotNull(result)
+        val (msg, otp) = result!!
+        assertEquals(sent, msg.timestamps.sentAtMs)
+        assertEquals(received, msg.timestamps.receivedAtMs)
+        assertTrue(msg.timestamps.wasDelayed())
+        assertEquals("739104", otp?.code)
+
+        // Duplicate delivery is safely dropped
+        val duplicate = repo.onIncomingSms(
+            senderAddress = "ACMEBANK",
+            body = "Your verification code is 739104. Valid for 10 min.",
+            sentAtMs = sent,
+            receivedAtMs = received,
+            simSubscriptionId = 1,
+            simSlot = 0
+        )
+        assertNull(duplicate)
+    }
+
+    @Test
+    fun entityIndexerExtractsAndRanksBuckets() {
+        val repo = VelaRepository(seedSampleData = true)
+        val counts = repo.indexBucketCounts()
+        assertTrue((counts[org.velamessages.app.data.IndexBucket.FOLDERS] ?: 0) >= 2)
+        assertTrue((counts[org.velamessages.app.data.IndexBucket.IMAGES] ?: 0) >= 2)
+        assertTrue((counts[org.velamessages.app.data.IndexBucket.FILES] ?: 0) >= 2)
+        assertTrue((counts[org.velamessages.app.data.IndexBucket.ADDRESSES] ?: 0) >= 2)
+        assertTrue((counts[org.velamessages.app.data.IndexBucket.LINKS] ?: 0) >= 2)
+        assertTrue((counts[org.velamessages.app.data.IndexBucket.CODES] ?: 0) >= 2)
+        assertTrue((counts[org.velamessages.app.data.IndexBucket.EMAILS] ?: 0) >= 1)
+        assertTrue((counts[org.velamessages.app.data.IndexBucket.PHONES] ?: 0) >= 1)
+
+        val photos = repo.searchIndexedBucket(org.velamessages.app.data.IndexBucket.IMAGES, "ramen")
+        assertTrue(photos.any { it.value == "ramen_spot_photo.jpg" })
+
+        val austin = repo.searchIndexedBucket(org.velamessages.app.data.IndexBucket.ADDRESSES, "Evergreen")
+        assertTrue(austin.any { it.value.contains("742 Evergreen Terrace") })
+
+        val pdf = repo.searchIndexedBucket(org.velamessages.app.data.IndexBucket.FILES, "lease")
+        assertTrue(pdf.any { it.value == "lease_agreement_2026.pdf" })
+
+        val email = repo.searchIndexedBucket(org.velamessages.app.data.IndexBucket.EMAILS, "ops@vela")
+        assertTrue(email.any { it.value == "ops@vela.org" })
+
+        val phone = repo.searchIndexedBucket(org.velamessages.app.data.IndexBucket.PHONES, "555-0199")
+        assertTrue(phone.any { it.value.contains("555-0199") })
+    }
+
+    @Test
+    fun spamRegexQuarantinesAndWhitelistOverrides() {
+        val repo = VelaRepository(seedSampleData = false)
+        repo.addSpamRule(
+            SpamRule(
+                name = "Test Bitly",
+                kind = SpamRuleKind.REGEX,
+                target = SpamTargetField.BODY,
+                pattern = "bit\\.ly/[a-z0-9]+"
+            )
+        )
+
+        val blocked = repo.onIncomingSms(
+            senderAddress = "+18005551111",
+            body = "Urgent! Visit bit.ly/abc123",
+            sentAtMs = 1_700_000_100_000L,
+            receivedAtMs = 1_700_000_100_000L,
+            simSubscriptionId = 1,
+            simSlot = 0
+        )
+        assertNull(blocked)
+        assertEquals(1, repo.quarantine.value.size)
+
+        val item = repo.quarantine.value.first()
+        repo.notSpamAndWhitelist(item)
+        assertTrue(repo.quarantine.value.isEmpty())
+        assertTrue(normalizeAddress("+18005551111") in repo.whitelist.value)
+    }
+
+    @Test
+    fun timestampDelayCheckIsAccurate() {
+        val delayed = TimestampInfo(sentAtMs = 1_000_000L, receivedAtMs = 1_120_000L)
+        assertTrue(delayed.wasDelayed(60_000L))
+        assertEquals(120L, delayed.delaySeconds)
+    }
+
+    @Test
+    fun previewMetadataPropagatesForImagesFilesLinksAndAddresses() {
+        val repo = VelaRepository(seedSampleData = true)
+
+        val ramen = repo.searchIndexedBucket(IndexBucket.IMAGES, "ramen")
+            .firstOrNull { it.value == "ramen_spot_photo.jpg" }
+        assertNotNull(ramen)
+        assertEquals("image/jpeg", ramen!!.mimeType)
+        assertEquals(482304L, ramen.byteSize)
+        assertEquals(1440, ramen.width)
+        assertEquals(1080, ramen.height)
+        assertEquals("content://media/vela/ramen_spot_photo.jpg", ramen.uri)
+
+        val lease = repo.searchIndexedBucket(IndexBucket.FILES, "lease")
+            .firstOrNull { it.value == "lease_agreement_2026.pdf" }
+        assertNotNull(lease)
+        assertEquals("application/pdf", lease!!.mimeType)
+        assertEquals(245760L, lease.byteSize)
+        assertEquals("content://media/vela/lease_agreement_2026.pdf", lease.uri)
+
+        val links = repo.searchIndexedBucket(IndexBucket.LINKS, "vela.local")
+        assertTrue(links.any { it.uri == "https://vela.local/docs/rev3" })
+
+        val mapPins = repo.searchIndexedBucket(IndexBucket.ADDRESSES, "Geary")
+        assertTrue(mapPins.any { it.uri?.contains("maps.google.com") == true })
+    }
+
+    @Test
+    fun previewParsingAndFormattingHelpersWorkWithoutAndroidFramework() {
+        val street = extractAddressPreviewMeta("742 Evergreen Terrace, Austin, TX 78701")
+        assertFalse(street.isMapLink)
+        assertEquals("742 Evergreen Terrace", street.headline)
+        assertEquals("Austin, TX 78701", street.subtitle)
+
+        val mapUrl = extractAddressPreviewMeta("https://maps.google.com/?q=672+Geary+St,+San+Francisco")
+        assertTrue(mapUrl.isMapLink)
+        assertEquals("672 Geary St", mapUrl.headline)
+        assertEquals("San Francisco", mapUrl.subtitle)
+
+        val link = extractLinkPreviewMeta("https://www.vela.local/docs/rev_3")
+        assertTrue(link.isSecure)
+        assertEquals("vela.local", link.host)
+        assertEquals("docs / rev 3", link.pathLabel)
+        assertEquals("V", link.badgeLetter)
+
+        assertEquals("PDF", fileExtensionBadge("lease_agreement_2026.pdf", "application/pdf").extLabel)
+        assertEquals("Spreadsheet", fileExtensionBadge("bom_rev3.xlsx").categoryLabel)
+        assertEquals("Archive", fileExtensionBadge("bundle.zip").categoryLabel)
+
+        assertEquals("", formatByteSize(null))
+        assertEquals("512 B", formatByteSize(512L))
+        assertEquals("471 KB", formatByteSize(482304L))
+        assertEquals("1.5 MB", formatByteSize(1_572_864L))
+
+        assertFalse(isRealLocalUri("content://media/vela/ramen_spot_photo.jpg"))
+        assertTrue(isRealLocalUri("content://com.android.providers.media.documents/document/image%3A42"))
+    }
+
+    @Test
+    fun folderPreviewsAndOutgoingAttachmentIndexingWork() {
+        val repo = VelaRepository(seedSampleData = true)
+        val familyPreviews = repo.folderPreviewConversations("folder_family")
+        assertTrue(familyPreviews.isNotEmpty())
+        assertTrue(familyPreviews.all { "folder_family" in it.folderIds })
+
+        val attached = Attachment(
+            id = "att_out_1",
+            messageId = "pending",
+            mimeType = "image/png",
+            fileName = "receipt_scan.png",
+            localUri = "content://com.android.providers.downloads.documents/document/99",
+            byteSize = 98_304L,
+            width = 800,
+            height = 1200
+        )
+        val sent = repo.queueOutgoingMessage(
+            conversationId = "conv_maya",
+            body = "Here is the receipt",
+            sim = repo.sims.value.first(),
+            transport = MessageTransport.MMS,
+            pendingUndo = false,
+            attachments = listOf(attached)
+        )
+        assertEquals(1, sent.attachments.size)
+        val indexed = repo.searchIndexedBucket(IndexBucket.IMAGES, "receipt_scan")
+        assertTrue(indexed.any { it.value == "receipt_scan.png" && it.byteSize == 98_304L && it.width == 800 })
+    }
+}

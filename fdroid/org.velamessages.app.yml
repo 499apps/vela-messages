@@ -1,0 +1,47 @@
+Categories:
+  - Phone & SMS
+  - Connectivity
+License: MIT
+AuthorName: 499apps
+AuthorEmail: 499.applications@gmail.com
+WebSite: https://499apps.github.io/vela-messages/
+SourceCode: https://github.com/499apps/vela-messages
+IssueTracker: https://github.com/499apps/vela-messages/issues
+Changelog: https://github.com/499apps/vela-messages/releases
+
+AutoName: Vela Messages
+Summary: Free, private Rust SMS/MMS/RCS app with rotary wheel & offline previews
+Description: |-
+  Vela Messages is a 100% free, ad-free, zero-telemetry Android messaging app
+  built with an 8-crate pure-Rust core (SQLite WAL+FTS5, MLS E2EE, spam shield,
+  LAN Wi-Fi sync, encrypted backups) and a Material 3 Jetpack Compose UI.
+
+  Features include a mechanical half-rotary thumb wheel with fidget-spinner
+  inertia and linear-motor haptics, instant offline previews for photos/PDFs/maps,
+  Passbook cards, OTP auto-delete, biometric vault, dual-SIM switching, and
+  open XML/JSON/CSV/HTML exports.
+
+RepoType: git
+Repo: https://github.com/499apps/vela-messages
+
+Builds:
+  - versionName: 1.0.0
+    versionCode: 1
+    commit: v1.0.0
+    subdir: android-app/app
+    sudo:
+      - apt-get update
+      - apt-get install -y curl build-essential
+    init:
+      - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+      - . "$HOME/.cargo/env" && rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+      - . "$HOME/.cargo/env" && cargo install cargo-ndk
+    prebuild:
+      - . "$HOME/.cargo/env" && cd ../../rust-core && cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../android-app/app/src/main/jniLibs build -p msg-ffi --release
+    gradle:
+      - yes
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: 1.0.0
+CurrentVersionCode: 1
