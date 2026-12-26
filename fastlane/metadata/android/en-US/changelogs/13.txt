@@ -1,0 +1,3 @@
+• Inline Reactions: iOS Tapbacks ("Liked", "Loved", etc.) and Google Messages SMS reactions (including custom emojis, photo/video reactions, and removals) now attach directly to the original message bubble instead of showing up as separate messages.
+• Works seamlessly for both newly received messages and imported history, including merged photo/video carousels.
+• Reaction pills overlap the bubble corner cleanly and list senders in Message Details.

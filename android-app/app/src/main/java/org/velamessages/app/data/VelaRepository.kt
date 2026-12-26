@@ -301,7 +301,9 @@ class VelaRepository(
             touchedConvIds.add(conv.id)
             imported++
 
-            if (item.direction == MessageDirection.INCOMING && item.body.isNotBlank()) {
+            if (item.direction == MessageDirection.INCOMING && item.body.isNotBlank() &&
+                parseFallbackReaction(item.body) == null
+            ) {
                 bridge.extractOtp(item.senderAddress, item.body, msgId, conv.id)?.let { newOtps.add(it) }
                 bridge.extractPassbookCard(item.senderAddress, item.body, msgId, conv.id, item.sentAtMs)?.let { newCards.add(it) }
             }
@@ -312,20 +314,34 @@ class VelaRepository(
         }
 
         for (convId in touchedConvIds) {
-            val msgs = msgMap[convId]?.sortedBy { it.timestamps.receivedAtMs } ?: continue
+            val reconciled = reconcileConversationReactions(msgMap[convId].orEmpty())
+            val msgs = reconciled.messages
             msgMap[convId] = msgs.toMutableList()
+            if (msgs.isEmpty()) continue
             val latest = msgs.last()
             val unread = msgs.count { !it.isRead && it.direction == MessageDirection.INCOMING }
             val cIdx = convList.indexOfFirst { it.id == convId }
             if (cIdx >= 0) {
                 val conv = convList[cIdx]
-                val preview = latest.body.ifBlank {
+                val latestPreview = latest.body.ifBlank {
                     when {
                         latest.attachments.any { it.mimeType.startsWith("image/") } -> "📷 Photo"
                         latest.attachments.any { it.mimeType.startsWith("video/") } -> "🎬 Video"
                         latest.attachments.isNotEmpty() -> "📎 ${latest.attachments.first().fileName ?: "Attachment"}"
                         else -> ""
                     }
+                }
+                val folded = reconciled.latestFoldedEvent
+                val foldedIsNewest = folded != null && folded.receivedAtMs >= latest.timestamps.receivedAtMs
+                val preview = if (foldedIsNewest && !folded!!.isRemoval) {
+                    folded.targetPreview
+                } else {
+                    latestPreview
+                }
+                val lastAtMs = if (foldedIsNewest) {
+                    maxOf(conv.lastMessageAtMs, folded!!.receivedAtMs)
+                } else {
+                    latest.timestamps.receivedAtMs
                 }
                 val category = if (conv.categoryManualOverride || conv.isGroup) {
                     conv.category
@@ -340,7 +356,7 @@ class VelaRepository(
                     unreadCount = unread,
                     lastMessageId = latest.id,
                     lastMessagePreview = preview,
-                    lastMessageAtMs = latest.timestamps.receivedAtMs,
+                    lastMessageAtMs = lastAtMs,
                     lastSimSlot = latest.simSlot ?: conv.lastSimSlot,
                     lastTransport = latest.transport,
                     deletedAtMs = null
@@ -568,6 +584,42 @@ class VelaRepository(
         if (verdict.isSpam) {
             _quarantine.update { listOf(QuarantinedItem(msg, verdict)) + it }
             return null
+        }
+
+        val parsedReaction = parseFallbackReaction(body)
+        if (parsedReaction != null) {
+            val current = _messagesByConversation.value[conv.id].orEmpty()
+                .sortedWith(compareBy<Message> { it.timestamps.receivedAtMs }.thenBy { it.timestamps.sentAtMs })
+            val targetIdx = findReactionTargetIndex(current, parsedReaction)
+            if (targetIdx >= 0) {
+                val updatedTarget = applyParsedReactionToMessage(
+                    target = current[targetIdx],
+                    parsed = parsedReaction,
+                    sender = senderAddress,
+                    createdAtMs = sentAtMs
+                )
+                val updatedList = current.toMutableList().apply { set(targetIdx, updatedTarget) }
+                _messagesByConversation.update { map -> map + (conv.id to updatedList) }
+                _conversations.update { list ->
+                    list.map {
+                        if (it.id == conv.id) {
+                            it.copy(
+                                unreadCount = if (isRead || parsedReaction.isRemoval) it.unreadCount else it.unreadCount + 1,
+                                lastMessagePreview = if (!parsedReaction.isRemoval) {
+                                    formatReactionPreview(parsedReaction.emoji, updatedTarget)
+                                } else {
+                                    it.lastMessagePreview
+                                },
+                                lastMessageAtMs = maxOf(it.lastMessageAtMs, receivedAtMs),
+                                lastSimSlot = simSlot ?: it.lastSimSlot,
+                                lastTransport = transport,
+                                deletedAtMs = null
+                            )
+                        } else it
+                    }
+                }
+                return Pair(updatedTarget, null)
+            }
         }
 
         val detectedCategory = if (conv.categoryManualOverride) {

@@ -655,6 +655,57 @@ class VelaComposeUiTest {
     }
 
     @Test
+    fun threadScreen_attachesFallbackReactionsDirectlyToOriginalBubble() {
+        val repo = testRepo(seed = false)
+        val base = 1_760_000_000_000L
+        val origText = "Are we still on for dinner?"
+        val (origMsg, _) = repo.onIncomingSms(
+            senderAddress = "+14155550123",
+            body = origText,
+            sentAtMs = base,
+            receivedAtMs = base,
+            simSubscriptionId = 1,
+            simSlot = 0
+        )!!
+        repo.onIncomingSms(
+            senderAddress = "+14155550123",
+            body = "Liked \"$origText\"",
+            sentAtMs = base + 5_000L,
+            receivedAtMs = base + 5_000L,
+            simSubscriptionId = 1,
+            simSlot = 0
+        )
+        repo.onIncomingSms(
+            senderAddress = "+14155550123",
+            body = "🔥 to \"$origText\"",
+            sentAtMs = base + 10_000L,
+            receivedAtMs = base + 10_000L,
+            simSubscriptionId = 1,
+            simSlot = 0
+        )
+
+        composeRule.setContent {
+            VelaTheme(settings = repo.settings.value) {
+                ThreadScreen(
+                    activity = null,
+                    repository = repo,
+                    undoSendController = UndoSendController(repo),
+                    conversationId = origMsg.conversationId,
+                    onBack = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(origText).assertIsDisplayed()
+        composeRule.onNodeWithText("Liked \"$origText\"").assertDoesNotExist()
+        composeRule.onNodeWithText("🔥 to \"$origText\"").assertDoesNotExist()
+        composeRule.onNodeWithTag("bubble_reactions_${origMsg.id}", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("👍", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("🔥", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
     fun lanSyncScreen_showsOnboardingCardWhenOffline() {
         val repo = testRepo(seed = true)
         composeRule.setContent {

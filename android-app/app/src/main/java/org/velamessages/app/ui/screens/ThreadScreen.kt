@@ -22,6 +22,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -114,6 +115,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -145,6 +147,7 @@ import org.velamessages.app.data.Message
 import org.velamessages.app.data.MessageDirection
 import org.velamessages.app.data.MessageStatus
 import org.velamessages.app.data.MessageTransport
+import org.velamessages.app.data.ReactionSource
 import org.velamessages.app.data.Recurrence
 import org.velamessages.app.data.ScheduledMessage
 import org.velamessages.app.data.SimInfo
@@ -152,6 +155,7 @@ import org.velamessages.app.data.ThemeMode
 import org.velamessages.app.data.ThreadCustomization
 import org.velamessages.app.data.VelaRepository
 import org.velamessages.app.data.nextSimToggle
+import org.velamessages.app.data.normalizeEmojiForCompare
 import org.velamessages.app.platform.background.UndoSendController
 import org.velamessages.app.platform.telephony.DefaultSmsRoleManager
 import org.velamessages.app.platform.telephony.SmsMmsSender
@@ -1253,8 +1257,11 @@ fun ThreadScreen(
                         bottomStart = if (!isOut && !sameSenderNext) 4.dp else if (!isOut) 6.dp else 18.dp,
                         bottomEnd = if (isOut && !sameSenderNext) 4.dp else if (isOut) 6.dp else 18.dp
                     )
+                    val groupReactions = group.messages.flatMap { it.reactions }
+                    Box(contentAlignment = if (isOut) Alignment.TopEnd else Alignment.TopStart) {
                     Box(
                         modifier = Modifier
+                            .padding(bottom = if (groupReactions.isNotEmpty()) 14.dp else 0.dp)
                             .widthIn(max = if (group.mergedAttachments.isNotEmpty()) 316.dp else 284.dp)
                             .background(bubbleColor, bubbleShape)
                     ) {
@@ -1397,29 +1404,38 @@ fun ThreadScreen(
                         }
                     }
 
-                    // Inline RCS UP 2.7 / iOS Tapback reaction badges hugging bubble corner
-                    if (msg.reactions.isNotEmpty()) {
+                    // Inline RCS UP 2.7 / iOS Tapback reaction badges overlapping bubble corner (Google Messages style)
+                    if (groupReactions.isNotEmpty()) {
                         Row(
-                            modifier = Modifier.padding(top = 2.dp, start = 6.dp, end = 6.dp),
+                            modifier = Modifier
+                                .align(if (isOut) Alignment.BottomEnd else Alignment.BottomStart)
+                                .padding(horizontal = 8.dp)
+                                .testTag("bubble_reactions_${msg.id}"),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            msg.reactions.groupBy { it.emoji }.forEach { (emoji, list) ->
+                            groupReactions.groupBy { normalizeEmojiForCompare(it.emoji) }.forEach { (_, list) ->
+                                val displayEmoji = list.first().emoji
+                                val targetMsgId = list.firstOrNull { it.sender.equals("Me", ignoreCase = true) }?.messageId
+                                    ?: list.first().messageId
                                 Surface(
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(14.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.background),
+                                    shadowElevation = 2.dp,
                                     tonalElevation = 2.dp,
                                     modifier = Modifier.clickable {
-                                        repository.addReaction(conversationId, msg.id, emoji)
+                                        repository.addReaction(conversationId, targetMsgId, displayEmoji)
                                     }
                                 ) {
                                     Text(
-                                        text = if (list.size > 1) "$emoji ${list.size}" else emoji,
+                                        text = if (list.size > 1) "$displayEmoji ${list.size}" else displayEmoji,
                                         style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                     )
                                 }
                             }
                         }
+                    }
                     }
 
                     // Inline smart on-device entity chips (1-tap Copy code / Maps / Link / Dial)
@@ -1626,7 +1642,8 @@ fun ThreadScreen(
     ) {
         val target = infoTargetMessage
         if (target != null) {
-            val msgEntities = remember(target.id) { repository.indexedEntitiesForMessage(target.id) }
+            val liveTarget = allMessages.firstOrNull { it.id == target.id } ?: target
+            val msgEntities = remember(liveTarget.id) { repository.indexedEntitiesForMessage(liveTarget.id) }
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 tonalElevation = 8.dp,
@@ -1763,7 +1780,56 @@ fun ThreadScreen(
                         }
                     }
 
-                    DetailField("Message ID", target.id)
+                    if (liveTarget.reactions.isNotEmpty()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Text(
+                            text = "Reactions (${liveTarget.reactions.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            textAlign = TextAlign.Start
+                        )
+                        liveTarget.reactions.forEach { rx ->
+                            val rxSender = when {
+                                rx.sender.equals("Me", ignoreCase = true) -> "You"
+                                conversation != null && conversation.participants.any { it == rx.sender } -> conversation.title
+                                else -> rx.sender
+                            }
+                            val rxSource = when (rx.source) {
+                                ReactionSource.IOS_TAPBACK -> "iOS Tapback"
+                                ReactionSource.RCS_UP27 -> "RCS / SMS"
+                                ReactionSource.LOCAL -> "Local"
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = rx.emoji,
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
+                                    Text(
+                                        text = rxSender,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        textAlign = TextAlign.Start
+                                    )
+                                    Text(
+                                        text = rxSource,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Start
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    DetailField("Message ID", liveTarget.id)
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 

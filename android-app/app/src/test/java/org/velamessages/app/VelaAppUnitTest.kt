@@ -13,6 +13,8 @@ import org.velamessages.app.data.InboxCategory
 import org.velamessages.app.data.IndexBucket
 import org.velamessages.app.data.MessageDirection
 import org.velamessages.app.data.MessageTransport
+import org.velamessages.app.data.ReactionMediaHint
+import org.velamessages.app.data.ReactionSource
 import org.velamessages.app.data.SimInfo
 import org.velamessages.app.data.SpamRule
 import org.velamessages.app.data.SpamRuleKind
@@ -25,6 +27,7 @@ import org.velamessages.app.data.buildLanPairingUri
 import org.velamessages.app.data.canonicalPhoneMatchKey
 import org.velamessages.app.data.nextSimToggle
 import org.velamessages.app.data.normalizeAddress
+import org.velamessages.app.data.parseFallbackReaction
 import org.velamessages.app.ui.components.extractAddressPreviewMeta
 import org.velamessages.app.ui.components.extractLinkPreviewMeta
 import org.velamessages.app.ui.components.fileExtensionBadge
@@ -556,5 +559,224 @@ class VelaAppUnitTest {
         assertEquals("Check these out", groups[0].captionText)
         assertEquals("aud1", groups[1].primaryMessage.id)
         assertEquals("other", groups[2].primaryMessage.id)
+    }
+
+    @Test
+    fun reactionParserHandlesIosTapbacksGoogleMessagesCustomEmojisAttachmentsAndRemovals() {
+        // Classic 6 iOS Tapbacks (straight quotes, smart curly quotes, multiline, truncated ellipsis)
+        val liked = parseFallbackReaction("Liked \"See you at 7\"")
+        assertNotNull(liked)
+        assertEquals("👍", liked!!.emoji)
+        assertEquals("See you at 7", liked.targetQuote)
+        assertFalse(liked.isRemoval)
+        assertEquals(ReactionSource.IOS_TAPBACK, liked.source)
+
+        assertEquals("❤️", parseFallbackReaction("Loved “Dinner tonight?”")?.emoji)
+        assertEquals("👎", parseFallbackReaction("Disliked \"Rain check\"")?.emoji)
+        assertEquals("😂", parseFallbackReaction("Laughed at \"line 1\nline 2\"")?.emoji)
+        assertEquals("‼️", parseFallbackReaction("Emphasized \"Don’t forget…\"")?.emoji)
+        assertEquals("❓", parseFallbackReaction("Questioned \"Really?\"")?.emoji)
+
+        // iOS 18+ custom emoji
+        val customIos = parseFallbackReaction("Reacted 🔥 to \"Nice work!\"")
+        assertNotNull(customIos)
+        assertEquals("🔥", customIos!!.emoji)
+        assertEquals("Nice work!", customIos.targetQuote)
+        assertFalse(customIos.isRemoval)
+        assertEquals(ReactionSource.IOS_TAPBACK, customIos.source)
+
+        // Google Messages SMS reactions
+        val googleAdd = parseFallbackReaction("👍 to \"Sounds good\"")
+        assertNotNull(googleAdd)
+        assertEquals("👍", googleAdd!!.emoji)
+        assertEquals("Sounds good", googleAdd.targetQuote)
+        assertFalse(googleAdd.isRemoval)
+        assertEquals(ReactionSource.RCS_UP27, googleAdd.source)
+
+        assertEquals("🎉", parseFallbackReaction("🎉 to “We shipped it!”")?.emoji)
+
+        // Attachment forms
+        val imgLike = parseFallbackReaction("Loved an image")
+        assertNotNull(imgLike)
+        assertEquals("❤️", imgLike!!.emoji)
+        assertEquals(ReactionMediaHint.IMAGE, imgLike.targetMediaHint)
+        assertNull(imgLike.targetQuote)
+
+        val vidFire = parseFallbackReaction("🔥 to a video")
+        assertNotNull(vidFire)
+        assertEquals("🔥", vidFire!!.emoji)
+        assertEquals(ReactionMediaHint.VIDEO, vidFire.targetMediaHint)
+
+        val audioLike = parseFallbackReaction("Liked an audio message.")
+        assertNotNull(audioLike)
+        assertEquals("👍", audioLike!!.emoji)
+        assertEquals(ReactionMediaHint.AUDIO, audioLike.targetMediaHint)
+
+        // Removals
+        val rmClassic = parseFallbackReaction("Removed a like from \"See you at 7\"")
+        assertNotNull(rmClassic)
+        assertTrue(rmClassic!!.isRemoval)
+        assertEquals("👍", rmClassic.emoji)
+        assertEquals("See you at 7", rmClassic.targetQuote)
+
+        val rmEmoji = parseFallbackReaction("Removed 🔥 from \"See you at 7\"")
+        assertNotNull(rmEmoji)
+        assertTrue(rmEmoji!!.isRemoval)
+        assertEquals("🔥", rmEmoji.emoji)
+        assertEquals("See you at 7", rmEmoji.targetQuote)
+
+        // Non-reactions must return null
+        assertNull(parseFallbackReaction("Go to \"store\""))
+        assertNull(parseFallbackReaction("See you at 7"))
+        assertNull(parseFallbackReaction("Removed a note from \"folder\""))
+        assertNull(parseFallbackReaction("abc to \"hello\""))
+    }
+
+    @Test
+    fun historicalDateDescImportAndIncomingSmsAttachReactionsToOriginalMessage() {
+        val repo = VelaRepository(seedSampleData = false)
+        val base = 1_760_000_000_000L
+
+        // Chunk 1 (DATE DESC — newer reaction messages arrive BEFORE their older target messages!)
+        val chunk1 = listOf(
+            HistoricalMessageInput(
+                androidMsgId = 104L,
+                androidThreadId = 42L,
+                participants = listOf("+14155550199"),
+                displayName = "Jordan",
+                senderAddress = "+14155550199",
+                body = "Loved an image",
+                direction = MessageDirection.INCOMING,
+                transport = MessageTransport.SMS,
+                sentAtMs = base + 40_000L,
+                receivedAtMs = base + 40_000L,
+                simSubscriptionId = 1,
+                simSlot = 0,
+                isRead = true
+            ),
+            HistoricalMessageInput(
+                androidMsgId = 103L,
+                androidThreadId = 42L,
+                participants = listOf("+14155550199"),
+                displayName = "Jordan",
+                senderAddress = "+14155550199",
+                body = "🔥 to \"See you at 7\"",
+                direction = MessageDirection.INCOMING,
+                transport = MessageTransport.SMS,
+                sentAtMs = base + 30_000L,
+                receivedAtMs = base + 30_000L,
+                simSubscriptionId = 1,
+                simSlot = 0,
+                isRead = true
+            ),
+            HistoricalMessageInput(
+                androidMsgId = 102L,
+                androidThreadId = 42L,
+                participants = listOf("+14155550199"),
+                displayName = "Jordan",
+                senderAddress = "+14155550199",
+                body = "Liked \"See you at 7\"",
+                direction = MessageDirection.INCOMING,
+                transport = MessageTransport.SMS,
+                sentAtMs = base + 20_000L,
+                receivedAtMs = base + 20_000L,
+                simSubscriptionId = 1,
+                simSlot = 0,
+                isRead = true
+            )
+        )
+        repo.importHistoricalBatch(chunk1, rebuildIndex = false)
+
+        // Chunk 2 (older original messages arrive later)
+        val chunk2 = listOf(
+            HistoricalMessageInput(
+                androidMsgId = 101L,
+                androidThreadId = 42L,
+                participants = listOf("+14155550199"),
+                displayName = "Jordan",
+                senderAddress = "Me",
+                body = "See you at 7",
+                direction = MessageDirection.OUTGOING,
+                transport = MessageTransport.SMS,
+                sentAtMs = base + 10_000L,
+                receivedAtMs = base + 10_000L,
+                simSubscriptionId = 1,
+                simSlot = 0,
+                isRead = true
+            ),
+            HistoricalMessageInput(
+                androidMsgId = 100L,
+                androidThreadId = 42L,
+                participants = listOf("+14155550199"),
+                displayName = "Jordan",
+                senderAddress = "Me",
+                body = "",
+                direction = MessageDirection.OUTGOING,
+                transport = MessageTransport.MMS,
+                sentAtMs = base,
+                receivedAtMs = base,
+                simSubscriptionId = 1,
+                simSlot = 0,
+                isRead = true,
+                attachments = listOf(
+                    Attachment(
+                        id = "mms_img_1",
+                        messageId = "mms_100",
+                        mimeType = "image/jpeg",
+                        fileName = "table.jpg",
+                        localUri = "content://mms/part/1"
+                    )
+                )
+            )
+        )
+        repo.importHistoricalBatch(chunk2, rebuildIndex = true)
+
+        val conv = repo.conversations.value.first { it.displayName == "Jordan" }
+        val msgs = repo.messagesByConversation.value[conv.id].orEmpty()
+        assertEquals("Only the 2 real messages should remain after folding reactions", 2, msgs.size)
+
+        val photoMsg = msgs.first { it.attachments.isNotEmpty() }
+        val textMsg = msgs.first { it.body == "See you at 7" }
+        assertEquals(listOf("❤️"), photoMsg.reactions.map { it.emoji })
+        assertTrue(textMsg.reactions.map { it.emoji }.containsAll(listOf("👍", "🔥")))
+
+        // Live incoming reaction attaches without adding a bubble
+        repo.onIncomingSms(
+            senderAddress = "+14155550199",
+            body = "😂 to \"See you at 7\"",
+            sentAtMs = base + 50_000L,
+            receivedAtMs = base + 50_000L,
+            simSubscriptionId = 1,
+            simSlot = 0
+        )
+        val afterAdd = repo.messagesByConversation.value[conv.id].orEmpty()
+        assertEquals(2, afterAdd.size)
+        assertTrue(afterAdd.first { it.body == "See you at 7" }.reactions.any { it.emoji == "😂" })
+
+        // Live incoming removal strips the reaction without adding a bubble
+        repo.onIncomingSms(
+            senderAddress = "+14155550199",
+            body = "Removed 😂 from \"See you at 7\"",
+            sentAtMs = base + 60_000L,
+            receivedAtMs = base + 60_000L,
+            simSubscriptionId = 1,
+            simSlot = 0
+        )
+        val afterRemove = repo.messagesByConversation.value[conv.id].orEmpty()
+        assertEquals(2, afterRemove.size)
+        assertFalse(afterRemove.first { it.body == "See you at 7" }.reactions.any { it.emoji == "😂" })
+
+        // Unmatched reaction stays visible so zero data is ever lost
+        repo.onIncomingSms(
+            senderAddress = "+14155550199",
+            body = "Liked \"Older message outside import window\"",
+            sentAtMs = base + 70_000L,
+            receivedAtMs = base + 70_000L,
+            simSubscriptionId = 1,
+            simSlot = 0
+        )
+        val afterUnmatched = repo.messagesByConversation.value[conv.id].orEmpty()
+        assertEquals(3, afterUnmatched.size)
+        assertTrue(afterUnmatched.any { it.body == "Liked \"Older message outside import window\"" })
     }
 }
