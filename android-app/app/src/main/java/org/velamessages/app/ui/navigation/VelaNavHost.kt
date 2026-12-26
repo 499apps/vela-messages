@@ -16,7 +16,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
@@ -29,8 +33,10 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import org.velamessages.app.data.PendingSharePayload
 import org.velamessages.app.data.VelaRepository
 import org.velamessages.app.platform.background.UndoSendController
+import org.velamessages.app.ui.components.ForwardOrSharePickerDialog
 import org.velamessages.app.ui.screens.BackupScreen
 import org.velamessages.app.ui.screens.InboxScreen
 import org.velamessages.app.ui.screens.LanSyncScreen
@@ -38,6 +44,7 @@ import org.velamessages.app.ui.screens.PassbookScreen
 import org.velamessages.app.ui.screens.RcsSettingsScreen
 import org.velamessages.app.ui.screens.SettingsScreen
 import org.velamessages.app.ui.screens.SpamScreen
+import org.velamessages.app.ui.screens.StarredMessagesScreen
 import org.velamessages.app.ui.screens.ThreadScreen
 import org.velamessages.app.ui.screens.TrashScreen
 
@@ -51,6 +58,7 @@ object Routes {
     const val TRASH = "trash"
     const val RCS = "rcs"
     const val BACKUP = "backup"
+    const val STARRED = "starred"
 
     fun thread(conversationId: String) = "thread/$conversationId"
 }
@@ -75,18 +83,41 @@ fun VelaNavHost(
     repository: VelaRepository,
     undoSendController: UndoSendController,
     initialConversationId: String?,
-    onConsumeInitialConversation: () -> Unit
+    onConsumeInitialConversation: () -> Unit,
+    pendingSharePayload: PendingSharePayload? = null,
+    onConsumeSharePayload: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
     val showBottomBar = bottomTabs.any { it.route == currentRoute }
+    val allConversations by repository.conversations.collectAsState()
+    val messagesByConv by repository.messagesByConversation.collectAsState()
+    var prefilledShareAttachments by remember { mutableStateOf<PendingSharePayload?>(null) }
 
     LaunchedEffect(initialConversationId) {
         if (!initialConversationId.isNullOrBlank()) {
             navController.navigate(Routes.thread(initialConversationId))
             onConsumeInitialConversation()
         }
+    }
+
+    if (pendingSharePayload != null) {
+        ForwardOrSharePickerDialog(
+            title = "Share to Conversation",
+            conversations = allConversations.filter { it.deletedAtMs == null },
+            onSelectConversation = { targetConv ->
+                if (!pendingSharePayload.text.isNullOrBlank()) {
+                    repository.updateDraft(targetConv.id, pendingSharePayload.text)
+                }
+                if (pendingSharePayload.attachments.isNotEmpty()) {
+                    prefilledShareAttachments = pendingSharePayload
+                }
+                onConsumeSharePayload()
+                navController.navigate(Routes.thread(targetConv.id))
+            },
+            onDismiss = onConsumeSharePayload
+        )
     }
 
     Scaffold(
@@ -143,7 +174,8 @@ fun VelaNavHost(
                     onOpenThread = { id -> navController.navigate(Routes.thread(id)) },
                     onOpenTrash = { navController.navigate(Routes.TRASH) },
                     onOpenBackup = { navController.navigate(Routes.BACKUP) },
-                    onOpenRcs = { navController.navigate(Routes.RCS) }
+                    onOpenRcs = { navController.navigate(Routes.RCS) },
+                    onOpenStarred = { navController.navigate(Routes.STARRED) }
                 )
             }
             composable(
@@ -156,6 +188,19 @@ fun VelaNavHost(
                     repository = repository,
                     undoSendController = undoSendController,
                     conversationId = convId,
+                    initialAttachments = prefilledShareAttachments?.attachments.orEmpty(),
+                    onConsumeInitialAttachments = { prefilledShareAttachments = null },
+                    onBack = { navController.popBackStack() }
+                )
+            }
+            composable(Routes.STARRED) {
+                val starred = remember(allConversations, messagesByConv) {
+                    repository.starredMessages()
+                }
+                StarredMessagesScreen(
+                    starredItems = starred,
+                    onOpenMessage = { convId, _ -> navController.navigate(Routes.thread(convId)) },
+                    onUnstar = { convId, msgId -> repository.toggleStarMessage(convId, msgId) },
                     onBack = { navController.popBackStack() }
                 )
             }
@@ -194,7 +239,8 @@ fun VelaNavHost(
                     repository = repository,
                     onOpenRcs = { navController.navigate(Routes.RCS) },
                     onOpenBackup = { navController.navigate(Routes.BACKUP) },
-                    onOpenTrash = { navController.navigate(Routes.TRASH) }
+                    onOpenTrash = { navController.navigate(Routes.TRASH) },
+                    onOpenStarred = { navController.navigate(Routes.STARRED) }
                 )
             }
         }

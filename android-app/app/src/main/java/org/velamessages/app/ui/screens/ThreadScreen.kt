@@ -1,15 +1,19 @@
 package org.velamessages.app.ui.screens
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.provider.Telephony
 import android.view.HapticFeedbackConstants
 import android.widget.Toast
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,9 +28,16 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.content.MediaType
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.TransferableContent
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -52,31 +63,48 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -129,34 +157,51 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import androidx.fragment.app.FragmentActivity
+import org.velamessages.app.ui.components.AnimatedGifView
+import org.velamessages.app.ui.components.EmojiGifPickerSheet
+import org.velamessages.app.ui.components.EmojiGifTab
 import org.velamessages.app.ui.components.EntityMediaCarouselRow
 import org.velamessages.app.ui.components.EntityPreviewBanner
 import org.velamessages.app.ui.components.EntityQuickPreviewModal
+import org.velamessages.app.ui.components.ForwardOrSharePickerDialog
+import org.velamessages.app.ui.components.MediaAttachSheet
 import org.velamessages.app.ui.components.MediaCarouselRow
+import org.velamessages.app.ui.components.ReactionPickerSheet
 import org.velamessages.app.ui.components.RotarySelectorOverlay
+import org.velamessages.app.ui.components.ScreenEffectKind
+import org.velamessages.app.ui.components.ScreenEffectsOverlay
 import org.velamessages.app.ui.components.SmallRotaryFab
+import org.velamessages.app.ui.components.detectScreenEffect
+import org.velamessages.app.ui.components.formatDurationMs
 import org.velamessages.app.ui.components.icon
 import org.velamessages.app.ui.components.isAudioAttachment
+import org.velamessages.app.ui.components.isGifAttachment
 import org.velamessages.app.ui.components.isImageAttachment
 import org.velamessages.app.ui.components.isRealLocalUri
 import org.velamessages.app.ui.components.isVideoAttachment
+import org.velamessages.app.ui.components.rememberLocalImageBitmap
 import org.velamessages.app.data.Attachment
+import org.velamessages.app.data.BubbleLinkPreviewCard
 import org.velamessages.app.data.IndexBucket
 import org.velamessages.app.data.IndexedEntity
+import org.velamessages.app.data.LinkMetadataFetcher
 import org.velamessages.app.data.Message
 import org.velamessages.app.data.MessageDirection
 import org.velamessages.app.data.MessageStatus
 import org.velamessages.app.data.MessageTransport
 import org.velamessages.app.data.ReactionSource
 import org.velamessages.app.data.Recurrence
+import org.velamessages.app.data.RichLinkPreview
 import org.velamessages.app.data.ScheduledMessage
 import org.velamessages.app.data.SimInfo
 import org.velamessages.app.data.ThemeMode
 import org.velamessages.app.data.ThreadCustomization
+import org.velamessages.app.data.VelaGifStudio
 import org.velamessages.app.data.VelaRepository
 import org.velamessages.app.data.nextSimToggle
 import org.velamessages.app.data.normalizeEmojiForCompare
 import org.velamessages.app.platform.background.UndoSendController
+import org.velamessages.app.platform.media.VoiceRecorder
 import org.velamessages.app.platform.telephony.DefaultSmsRoleManager
 import org.velamessages.app.platform.telephony.SmsMmsSender
 import org.velamessages.app.ui.components.TransportBadge
@@ -258,6 +303,8 @@ fun ThreadScreen(
     repository: VelaRepository,
     undoSendController: UndoSendController,
     conversationId: String,
+    initialAttachments: List<Attachment> = emptyList(),
+    onConsumeInitialAttachments: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -269,12 +316,16 @@ fun ThreadScreen(
     val pendingUndo by undoSendController.pending.collectAsState()
     val customizations by repository.customizations.collectAsState()
     val indexedEntities by repository.indexedEntities.collectAsState()
+    val recentEmojis by repository.recentEmojis.collectAsState()
 
     val conversation = conversations.firstOrNull { it.id == conversationId }
     val allMessages = messagesMap[conversationId].orEmpty()
     val customization = customizations[conversationId] ?: ThreadCustomization(conversationId)
 
-    var draft by remember(conversationId) { mutableStateOf(conversation?.draftText.orEmpty()) }
+    val draftState = rememberTextFieldState(initialText = conversation?.draftText.orEmpty())
+    LaunchedEffect(draftState.text.toString()) {
+        repository.updateDraft(conversationId, draftState.text.toString())
+    }
     var selectedSim by remember(sims, customization.defaultSimSubscriptionId) {
         mutableStateOf(
             sims.firstOrNull { it.subscriptionId == customization.defaultSimSubscriptionId }
@@ -290,10 +341,45 @@ fun ThreadScreen(
     var reactionTargetMessage by remember { mutableStateOf<Message?>(null) }
     var replyTargetMessage by remember(conversationId) { mutableStateOf<Message?>(null) }
     var infoTargetMessage by remember { mutableStateOf<Message?>(null) }
+    var forwardTargetMessage by remember { mutableStateOf<Message?>(null) }
+    var selectedMessageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showScheduleDialog by remember { mutableStateOf(false) }
     var showContactSheet by remember { mutableStateOf(false) }
-    var pendingAttachment by remember { mutableStateOf<Attachment?>(null) }
+    var showEmojiGifSheet by remember { mutableStateOf(false) }
+    var emojiGifInitialTab by remember { mutableStateOf(EmojiGifTab.EMOJI) }
+    var showAttachSheet by remember { mutableStateOf(false) }
+    var pendingAttachments by remember { mutableStateOf<List<Attachment>>(emptyList()) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var activeScreenEffect by remember { mutableStateOf<ScreenEffectKind?>(null) }
     var previewTargetEntity by remember { mutableStateOf<IndexedEntity?>(null) }
+    val voiceRecorder = remember { VoiceRecorder(context) }
+    var isRecordingVoice by remember { mutableStateOf(false) }
+    var voiceElapsedMs by remember { mutableStateOf(0L) }
+    var voiceAmplitude by remember { mutableStateOf(0f) }
+
+    LaunchedEffect(initialAttachments) {
+        if (initialAttachments.isNotEmpty()) {
+            pendingAttachments = pendingAttachments + initialAttachments
+            onConsumeInitialAttachments()
+        }
+    }
+
+    LaunchedEffect(isRecordingVoice) {
+        if (isRecordingVoice) {
+            while (isRecordingVoice) {
+                voiceElapsedMs = voiceRecorder.elapsedMs()
+                voiceAmplitude = voiceRecorder.currentAmplitude()
+                delay(120L)
+            }
+        } else {
+            voiceElapsedMs = 0L
+            voiceAmplitude = 0f
+        }
+    }
+
+    androidx.compose.runtime.DisposableEffect(voiceRecorder) {
+        onDispose { voiceRecorder.cancel() }
+    }
 
     val threadBucketCounts = remember(conversationId, indexedEntities, allMessages) {
         repository.conversationIndexBucketCounts(conversationId)
@@ -368,7 +454,7 @@ fun ThreadScreen(
                     }
                 }
             }
-            pendingAttachment = Attachment(
+            pendingAttachments = pendingAttachments + Attachment(
                 messageId = "pending",
                 mimeType = mime,
                 fileName = displayName,
@@ -386,6 +472,132 @@ fun ThreadScreen(
     val listState = rememberLazyListState()
     val filterListState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val multiGalleryLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetMultipleContents()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val added = uris.map { uri ->
+                val mime = context.contentResolver.getType(uri) ?: "image/*"
+                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "media"
+                Attachment(messageId = "pending", mimeType = mime, fileName = name, localUri = uri.toString())
+            }
+            pendingAttachments = pendingAttachments + added
+            Toast.makeText(context, "Added ${added.size} item(s)", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val gifPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val att = withContext(Dispatchers.IO) {
+                    VelaGifStudio.copyIncomingMediaUriToGifCache(context, uri, "image/gif")
+                }
+                if (att != null) {
+                    pendingAttachments = pendingAttachments + att
+                    Toast.makeText(context, "GIF ready to send", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { ok ->
+        val uri = pendingCameraUri
+        pendingCameraUri = null
+        if (ok && uri != null) {
+            pendingAttachments = pendingAttachments + Attachment(
+                messageId = "pending",
+                mimeType = "image/jpeg",
+                fileName = "camera_${System.currentTimeMillis()}.jpg",
+                localUri = uri.toString()
+            )
+        }
+    }
+
+    val audioPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            if (voiceRecorder.start()) isRecordingVoice = true
+            else Toast.makeText(context, "Unable to start microphone", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "Microphone permission required for voice notes", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val sendReactionWithOptionalSmsFallback: (Message, String) -> Unit = { target, emoji ->
+        val hadBefore = target.reactions.any {
+            it.sender.equals("Me", ignoreCase = true) && normalizeEmojiForCompare(it.emoji) == normalizeEmojiForCompare(emoji)
+        }
+        repository.addReaction(conversationId, target.id, emoji)
+        if (settings.sendFallbackReactions) {
+            val dest = conversation?.participants?.firstOrNull().orEmpty()
+            if (dest.isNotBlank()) {
+                val fbText = repository.buildFallbackReactionText(emoji, target, isRemoval = hadBefore)
+                scope.launch(Dispatchers.IO) {
+                    SmsMmsSender.sendSms(
+                        context = context,
+                        messageId = "rx_${System.currentTimeMillis()}",
+                        destinationAddress = dest,
+                        body = fbText,
+                        subscriptionId = selectedSim?.subscriptionId
+                    )
+                }
+            }
+        }
+    }
+
+    val launchCamera: () -> Unit = {
+        runCatching {
+            val camDir = File(context.cacheDir, "vela_camera").apply { mkdirs() }
+            val photoFile = File(camDir, "cam_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
+            pendingCameraUri = uri
+            cameraLauncher.launch(uri)
+        }.onFailure {
+            Toast.makeText(context, "Camera unavailable", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val receiveRichContentListener = remember(context) {
+        ReceiveContentListener { transferableContent: TransferableContent ->
+            if (!transferableContent.hasMediaType(MediaType.Image)) {
+                return@ReceiveContentListener transferableContent
+            }
+            val uris = mutableListOf<Uri>()
+            val remaining = transferableContent.consume { item ->
+                val u = item.uri
+                if (u != null) {
+                    uris.add(u)
+                    true
+                } else false
+            }
+            if (uris.isNotEmpty()) {
+                scope.launch {
+                    val copied = withContext(Dispatchers.IO) {
+                        uris.mapNotNull { u ->
+                            val mime = context.contentResolver.getType(u)
+                            VelaGifStudio.copyIncomingMediaUriToGifCache(context, u, mime)
+                        }
+                    }
+                    if (copied.isNotEmpty()) {
+                        pendingAttachments = pendingAttachments + copied
+                        val hasGif = copied.any { it.mimeType.equals("image/gif", ignoreCase = true) }
+                        Toast.makeText(
+                            context,
+                            if (hasGif) "GIF ready to send" else "Image ready to send",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+            remaining
+        }
+    }
+
     val newestFirst = settings.threadNewestFirst
 
     // Chronological by default (oldest top → newest bottom); user-toggleable to Newest-on-Top
@@ -474,6 +686,39 @@ fun ThreadScreen(
     Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         topBar = {
+            if (selectedMessageIds.isNotEmpty()) {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(onClick = { selectedMessageIds = emptySet() }) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear message selection")
+                        }
+                    },
+                    title = { Text("${selectedMessageIds.size} selected", fontWeight = FontWeight.SemiBold) },
+                    actions = {
+                        IconButton(onClick = {
+                            val selectedText = allMessages
+                                .filter { it.id in selectedMessageIds }
+                                .joinToString("\n") { it.body }
+                            if (selectedText.isNotBlank()) copyToClipboard(selectedText)
+                            selectedMessageIds = emptySet()
+                        }) { Icon(Icons.Default.ContentCopy, contentDescription = "Copy selected") }
+                        IconButton(onClick = {
+                            repository.bulkStarMessages(conversationId, selectedMessageIds, true)
+                            Toast.makeText(context, "Starred ${selectedMessageIds.size} message(s)", Toast.LENGTH_SHORT).show()
+                            selectedMessageIds = emptySet()
+                        }) { Icon(Icons.Default.Star, contentDescription = "Star selected") }
+                        IconButton(onClick = {
+                            val firstSelected = allMessages.firstOrNull { it.id in selectedMessageIds }
+                            if (firstSelected != null) forwardTargetMessage = firstSelected
+                            selectedMessageIds = emptySet()
+                        }) { Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = "Forward message") }
+                        IconButton(onClick = {
+                            repository.bulkDeleteMessages(conversationId, selectedMessageIds)
+                            selectedMessageIds = emptySet()
+                        }) { Icon(Icons.Default.Delete, contentDescription = "Delete selected") }
+                    }
+                )
+            } else {
             TopAppBar(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -551,6 +796,18 @@ fun ThreadScreen(
                     }
                 },
                 actions = {
+                    if (conversation != null && !conversation.isGroup) {
+                        val dialPhone = conversation.participants.firstOrNull().orEmpty()
+                        if (dialPhone.any { it.isDigit() }) {
+                            IconButton(onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$dialPhone")))
+                                }
+                            }) {
+                                Icon(Icons.Default.Call, contentDescription = "Call contact")
+                            }
+                        }
+                    }
                     IconButton(onClick = {
                         val next = !settings.threadNewestFirst
                         repository.updateSettings { it.copy(threadNewestFirst = next) }
@@ -581,6 +838,7 @@ fun ThreadScreen(
                     }
                 }
             )
+            }
         },
         bottomBar = {
             Surface(
@@ -616,22 +874,76 @@ fun ThreadScreen(
                         }
                     }
 
-                    pendingAttachment?.let { att ->
-                        Row(
+                    if (pendingAttachments.isNotEmpty()) {
+                        LazyRow(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                "Attached: ${att.fileName ?: "Attachment"}",
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(onClick = { pendingAttachment = null }, modifier = Modifier.size(24.dp)) {
-                                Icon(Icons.Default.Close, null, modifier = Modifier.size(16.dp))
+                            itemsIndexed(pendingAttachments, key = { idx, att -> "${att.id}_$idx" }) { idx, att ->
+                                val fName = att.fileName ?: "attachment"
+                                val isGif = isGifAttachment(fName, att.mimeType, att.localUri)
+                                val isImg = isImageAttachment(fName, att.mimeType)
+                                Box(
+                                    modifier = Modifier
+                                        .size(56.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                ) {
+                                    when {
+                                        isGif && isRealLocalUri(att.localUri) -> AnimatedGifView(
+                                            uriString = att.localUri,
+                                            contentDescription = fName,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        isImg && isRealLocalUri(att.localUri) -> {
+                                            val bmp = rememberLocalImageBitmap(att.localUri, maxDimensionPx = 200)
+                                            if (bmp != null) {
+                                                Image(bmp, fName, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                            }
+                                        }
+                                        else -> Text(
+                                            text = fName.take(6),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.align(Alignment.Center).padding(4.dp)
+                                        )
+                                    }
+                                    if (isGif) {
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.72f),
+                                            shape = RoundedCornerShape(4.dp),
+                                            modifier = Modifier.align(Alignment.BottomStart).padding(2.dp)
+                                        ) {
+                                            Text(
+                                                "GIF",
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                modifier = Modifier.padding(horizontal = 3.dp)
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color.Black.copy(alpha = 0.65f),
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(2.dp)
+                                            .size(18.dp)
+                                            .clickable {
+                                                pendingAttachments = pendingAttachments.toMutableList().apply { removeAt(idx) }
+                                            }
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "Remove attachment",
+                                            tint = Color.White,
+                                            modifier = Modifier.padding(2.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -686,31 +998,131 @@ fun ThreadScreen(
                         }
                     }
 
-                    // Clean, uncluttered compose bar with 1-tap Dual-SIM toggle beside Send
+                    // Expressive compose bar with Emoji/GIFs, Multi-Attach, Voice Notes, Keyboard GIF receiver & Dual-SIM toggle
+                    if (isRecordingVoice) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xFFEF4444),
+                                modifier = Modifier.size(10.dp)
+                            ) {}
+                            Text(
+                                text = "Recording ${formatDurationMs(voiceElapsedMs).ifEmpty { "0:00" }}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFEF4444)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(voiceAmplitude.coerceIn(0.08f, 1f))
+                                        .background(Color(0xFFEF4444), RoundedCornerShape(4.dp))
+                                )
+                            }
+                            TextButton(onClick = {
+                                voiceRecorder.cancel()
+                                isRecordingVoice = false
+                            }) { Text("Cancel") }
+                            IconButton(
+                                onClick = {
+                                    val att = voiceRecorder.stop()
+                                    isRecordingVoice = false
+                                    if (att != null) {
+                                        val msg = repository.queueOutgoingMessage(
+                                            conversationId = conversationId,
+                                            body = "",
+                                            sim = selectedSim,
+                                            transport = MessageTransport.MMS,
+                                            pendingUndo = false,
+                                            attachments = listOf(att)
+                                        )
+                                        repository.updateMessageStatus(msg.id, MessageStatus.SENT)
+                                    }
+                                },
+                                modifier = Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.primary)
+                            ) {
+                                Icon(Icons.Default.Stop, contentDescription = "Send voice note", tint = MaterialTheme.colorScheme.onPrimary)
+                            }
+                        }
+                    } else {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = { attachLauncher.launch("*/*") }) {
+                        IconButton(
+                            onClick = { showAttachSheet = true },
+                            modifier = Modifier.size(38.dp)
+                        ) {
                             Icon(Icons.Default.AttachFile, contentDescription = "Attach")
                         }
-                        IconButton(onClick = { showScheduleDialog = true }) {
+                        IconButton(
+                            onClick = {
+                                emojiGifInitialTab = EmojiGifTab.EMOJI
+                                showEmojiGifSheet = true
+                            },
+                            modifier = Modifier
+                                .size(38.dp)
+                                .testTag("composer_emoji_gif_button")
+                        ) {
+                            Icon(Icons.Default.EmojiEmotions, contentDescription = "Emoji and GIFs")
+                        }
+                        IconButton(
+                            onClick = { showScheduleDialog = true },
+                            modifier = Modifier.size(38.dp)
+                        ) {
                             Icon(Icons.Default.Schedule, contentDescription = "Schedule")
                         }
-                        OutlinedTextField(
-                            value = draft,
-                            onValueChange = {
-                                draft = it
-                                repository.updateDraft(conversationId, it)
-                            },
-                            placeholder = { Text("Message") },
-                            maxLines = 4,
+                        Surface(
                             shape = RoundedCornerShape(24.dp),
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(Modifier.width(6.dp))
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.CenterStart,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                if (draftState.text.isEmpty()) {
+                                    Text(
+                                        text = "Message",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                BasicTextField(
+                                    state = draftState,
+                                    lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
+                                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("composer_text_field")
+                                        .contentReceiver(receiveRichContentListener)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(5.dp))
                         // 1-tap Dual-SIM toggle pill right beside Send
                         selectedSim?.let { sim ->
                             val simColor = Color(sim.colorArgb)
@@ -728,74 +1140,117 @@ fun ThreadScreen(
                                     color = simColor,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 10.dp)
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
                                 )
                             }
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(5.dp))
                         }
-                        IconButton(
-                            enabled = draft.isNotBlank() || pendingAttachment != null,
-                            onClick = {
-                                val text = draft.trim().ifBlank { "[Attachment]" }
-                                val attachedList = listOfNotNull(pendingAttachment)
-                                val transport = customization.preferredTransport
-                                    ?: if (attachedList.isNotEmpty()) MessageTransport.MMS
-                                    else conversation?.lastTransport ?: MessageTransport.SMS
-                                val delaySecs = settings.undoSendSeconds
-                                val replyId = replyTargetMessage?.id
-                                val msg = repository.queueOutgoingMessage(
-                                    conversationId = conversationId,
-                                    body = text,
-                                    sim = selectedSim,
-                                    transport = transport,
-                                    pendingUndo = delaySecs > 0,
-                                    attachments = attachedList,
-                                    replyToMessageId = replyId
+                        val hasContent = draftState.text.isNotBlank() || pendingAttachments.isNotEmpty()
+                        if (!hasContent) {
+                            IconButton(
+                                onClick = {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) {
+                                        if (voiceRecorder.start()) isRecordingVoice = true
+                                        else Toast.makeText(context, "Unable to start microphone", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.secondaryContainer)
+                                    .testTag("composer_mic_button")
+                            ) {
+                                Icon(
+                                    Icons.Default.Mic,
+                                    contentDescription = "Record voice note",
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer
                                 )
-                                draft = ""
-                                pendingAttachment = null
-                                replyTargetMessage = null
-
-                                val destination = conversation?.participants?.firstOrNull().orEmpty()
-                                undoSendController.schedule(msg.id, conversationId, delaySecs) {
-                                    repository.updateMessageStatus(msg.id, MessageStatus.SENDING)
-                                    val dispatched = SmsMmsSender.sendSms(
-                                        context = context,
-                                        messageId = msg.id,
-                                        destinationAddress = destination,
-                                        body = text,
-                                        subscriptionId = selectedSim?.subscriptionId
+                            }
+                        } else {
+                            IconButton(
+                                onClick = {
+                                    val trimmed = draftState.text.toString().trim()
+                                    val attachedList = pendingAttachments.toList()
+                                    val transport = customization.preferredTransport
+                                        ?: if (attachedList.isNotEmpty()) MessageTransport.MMS
+                                        else conversation?.lastTransport ?: MessageTransport.SMS
+                                    val delaySecs = settings.undoSendSeconds
+                                    val replyId = replyTargetMessage?.id
+                                    val msg = repository.queueOutgoingMessage(
+                                        conversationId = conversationId,
+                                        body = trimmed,
+                                        sim = selectedSim,
+                                        transport = transport,
+                                        pendingUndo = delaySecs > 0,
+                                        attachments = attachedList,
+                                        replyToMessageId = replyId
                                     )
-                                    if (dispatched && DefaultSmsRoleManager.isDefaultSmsApp(context)) {
-                                        runCatching {
-                                            val nowMs = System.currentTimeMillis()
-                                            val values = ContentValues().apply {
-                                                put(Telephony.Sms.ADDRESS, destination)
-                                                put(Telephony.Sms.BODY, text)
-                                                put(Telephony.Sms.DATE, nowMs)
-                                                put(Telephony.Sms.DATE_SENT, nowMs)
-                                                put(Telephony.Sms.READ, 1)
-                                                selectedSim?.subscriptionId?.let { put(Telephony.Sms.SUBSCRIPTION_ID, it) }
+                                    if (settings.screenEffectsEnabled) {
+                                        detectScreenEffect(trimmed)?.let { activeScreenEffect = it }
+                                    }
+                                    draftState.clearText()
+                                    pendingAttachments = emptyList()
+                                    replyTargetMessage = null
+
+                                    val recipients = conversation?.participants.orEmpty()
+                                    val destination = recipients.firstOrNull().orEmpty()
+                                    undoSendController.schedule(msg.id, conversationId, delaySecs) {
+                                        repository.updateMessageStatus(msg.id, MessageStatus.SENDING)
+                                        val dispatched = if (attachedList.isNotEmpty()) {
+                                            SmsMmsSender.sendMms(
+                                                context = context,
+                                                messageId = msg.id,
+                                                recipients = recipients,
+                                                body = trimmed.ifBlank { null },
+                                                attachments = attachedList,
+                                                subscriptionId = selectedSim?.subscriptionId,
+                                                maxCapKb = settings.mmsCompressionCapKb
+                                            )
+                                        } else {
+                                            SmsMmsSender.sendSms(
+                                                context = context,
+                                                messageId = msg.id,
+                                                destinationAddress = destination,
+                                                body = trimmed,
+                                                subscriptionId = selectedSim?.subscriptionId
+                                            )
+                                        }
+                                        if (dispatched && attachedList.isEmpty() && DefaultSmsRoleManager.isDefaultSmsApp(context)) {
+                                            runCatching {
+                                                val nowMs = System.currentTimeMillis()
+                                                val values = ContentValues().apply {
+                                                    put(Telephony.Sms.ADDRESS, destination)
+                                                    put(Telephony.Sms.BODY, trimmed)
+                                                    put(Telephony.Sms.DATE, nowMs)
+                                                    put(Telephony.Sms.DATE_SENT, nowMs)
+                                                    put(Telephony.Sms.READ, 1)
+                                                    selectedSim?.subscriptionId?.let { put(Telephony.Sms.SUBSCRIPTION_ID, it) }
+                                                }
+                                                context.contentResolver.insert(Telephony.Sms.Sent.CONTENT_URI, values)
                                             }
-                                            context.contentResolver.insert(Telephony.Sms.Sent.CONTENT_URI, values)
+                                        }
+                                        if (!dispatched) {
+                                            repository.updateMessageStatus(msg.id, MessageStatus.SENT)
                                         }
                                     }
-                                    if (!dispatched) {
-                                        // Update optimistically for offline preview/testing when no SIM radio is active
-                                        repository.updateMessageStatus(msg.id, MessageStatus.SENT)
-                                    }
-                                }
-                            },
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.Send,
-                                contentDescription = "Send",
-                                tint = MaterialTheme.colorScheme.onPrimary
-                            )
+                                },
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary)
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = "Send",
+                                    tint = MaterialTheme.colorScheme.onPrimary
+                                )
+                            }
                         }
+                    }
                     }
                 }
             }
@@ -1358,7 +1813,17 @@ fun ThreadScreen(
                             Column(
                                 modifier = Modifier
                                     .combinedClickable(
-                                        onClick = { infoTargetMessage = msg },
+                                        onClick = {
+                                            if (selectedMessageIds.isNotEmpty()) {
+                                                selectedMessageIds = if (msg.id in selectedMessageIds) {
+                                                    selectedMessageIds - msg.id
+                                                } else {
+                                                    selectedMessageIds + msg.id
+                                                }
+                                            } else {
+                                                infoTargetMessage = msg
+                                            }
+                                        },
                                         onLongClick = { reactionTargetMessage = msg }
                                     )
                             ) {
@@ -1371,6 +1836,26 @@ fun ThreadScreen(
                                             style = MaterialTheme.typography.bodyLarge
                                         )
                                     }
+                                }
+                                val linkEntity = remember(bubbleEntities) {
+                                    bubbleEntities.firstOrNull { it.bucket == IndexBucket.LINKS }
+                                }
+                                if (linkEntity != null) {
+                                    var richPreview by remember(linkEntity.value, settings.richLinkPreviewsEnabled) {
+                                        mutableStateOf<RichLinkPreview?>(null)
+                                    }
+                                    LaunchedEffect(linkEntity.value, settings.richLinkPreviewsEnabled) {
+                                        if (settings.richLinkPreviewsEnabled) {
+                                            richPreview = LinkMetadataFetcher.fetchIfEnabled(linkEntity.value, true)
+                                        }
+                                    }
+                                    BubbleLinkPreviewCard(
+                                        url = linkEntity.value,
+                                        richPreview = richPreview,
+                                        isOutgoing = isOut,
+                                        onClick = { launchExternalEntityAction(linkEntity) },
+                                        modifier = Modifier.padding(top = 6.dp)
+                                    )
                                 }
                                 Spacer(Modifier.height(4.dp))
                                 Row(
@@ -1387,6 +1872,14 @@ fun ThreadScreen(
                                             text = "· delayed",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (isOut) textColor.copy(alpha = 0.8f) else Color(0xFFF59E0B)
+                                        )
+                                    }
+                                    if (msg.isStarred) {
+                                        Icon(
+                                            Icons.Default.Star,
+                                            contentDescription = "Starred",
+                                            tint = Color(0xFFF59E0B),
+                                            modifier = Modifier.size(13.dp)
                                         )
                                     }
                                     if (isOut) {
@@ -1547,45 +2040,145 @@ fun ThreadScreen(
         }
     }
 
-    // Long-press Reaction Picker
+    // Expandable full-range Reaction Picker (quick bar + "+" catalog + Star / Forward / Reply / Info)
     reactionTargetMessage?.let { target ->
-        val emojis = listOf("❤️", "👍", "👎", "😂", "‼️", "❓")
-        AlertDialog(
-            onDismissRequest = { reactionTargetMessage = null },
-            title = { Text("React (RCS / Tapback)") },
-            text = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    emojis.forEach { emoji ->
-                        Text(
-                            text = emoji,
-                            style = MaterialTheme.typography.headlineSmall,
-                            modifier = Modifier
-                                .clickable {
-                                    repository.addReaction(conversationId, target.id, emoji)
-                                    reactionTargetMessage = null
-                                }
-                                .padding(6.dp)
-                        )
+        val liveTarget = allMessages.firstOrNull { it.id == target.id } ?: target
+        ReactionPickerSheet(
+            recentEmojis = recentEmojis,
+            isStarred = liveTarget.isStarred,
+            onSelectEmoji = { emoji ->
+                sendReactionWithOptionalSmsFallback(liveTarget, emoji)
+                reactionTargetMessage = null
+            },
+            onReply = {
+                replyTargetMessage = liveTarget
+                reactionTargetMessage = null
+            },
+            onMessageInfo = {
+                infoTargetMessage = liveTarget
+                reactionTargetMessage = null
+            },
+            onStar = {
+                val nowStarred = repository.toggleStarMessage(conversationId, liveTarget.id)
+                Toast.makeText(
+                    context,
+                    if (nowStarred) "Message starred" else "Removed star",
+                    Toast.LENGTH_SHORT
+                ).show()
+                reactionTargetMessage = null
+            },
+            onForward = {
+                forwardTargetMessage = liveTarget
+                reactionTargetMessage = null
+            },
+            onDismiss = { reactionTargetMessage = null }
+        )
+    }
+
+    // Composer Emoji & Animated GIF Picker Sheet
+    if (showEmojiGifSheet) {
+        EmojiGifPickerSheet(
+            recentEmojis = recentEmojis,
+            initialTab = emojiGifInitialTab,
+            onEmojiSelected = { emoji ->
+                draftState.edit { append(emoji) }
+                repository.recordRecentEmoji(emoji)
+            },
+            onGifPresetSelected = { preset ->
+                showEmojiGifSheet = false
+                scope.launch {
+                    val file = withContext(Dispatchers.IO) {
+                        VelaGifStudio.renderPresetGifToCache(context, preset)
                     }
+                    pendingAttachments = pendingAttachments + Attachment(
+                        messageId = "pending",
+                        mimeType = "image/gif",
+                        fileName = "${preset.id}.gif",
+                        localUri = Uri.fromFile(file).toString(),
+                        byteSize = file.length(),
+                        width = 240,
+                        height = 160
+                    )
+                    Toast.makeText(context, "GIF \"${preset.title}\" ready to send", Toast.LENGTH_SHORT).show()
                 }
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    replyTargetMessage = target
-                    reactionTargetMessage = null
-                }) { Text("Reply") }
+            onCreateCustomGif = { text ->
+                showEmojiGifSheet = false
+                scope.launch {
+                    val file = withContext(Dispatchers.IO) {
+                        VelaGifStudio.renderCustomTextGifToCache(context, text)
+                    }
+                    pendingAttachments = pendingAttachments + Attachment(
+                        messageId = "pending",
+                        mimeType = "image/gif",
+                        fileName = file.name,
+                        localUri = Uri.fromFile(file).toString(),
+                        byteSize = file.length(),
+                        width = 240,
+                        height = 160
+                    )
+                    Toast.makeText(context, "Custom GIF ready to send", Toast.LENGTH_SHORT).show()
+                }
             },
-            dismissButton = {
-                TextButton(onClick = {
-                    infoTargetMessage = target
-                    reactionTargetMessage = null
-                }) { Text("Message Info") }
+            onBrowseDeviceGif = {
+                showEmojiGifSheet = false
+                gifPickerLauncher.launch("image/gif")
+            },
+            onDismiss = { showEmojiGifSheet = false }
+        )
+    }
+
+    // Multi-attachment media picker (Recent Photos/Videos strip + Camera + Gallery + GIFs + Files)
+    if (showAttachSheet) {
+        MediaAttachSheet(
+            onDismiss = { showAttachSheet = false },
+            onCameraClick = {
+                showAttachSheet = false
+                launchCamera()
+            },
+            onGalleryClick = {
+                showAttachSheet = false
+                multiGalleryLauncher.launch("*/*")
+            },
+            onGifClick = {
+                showAttachSheet = false
+                emojiGifInitialTab = EmojiGifTab.GIF
+                showEmojiGifSheet = true
+            },
+            onFilesClick = {
+                showAttachSheet = false
+                attachLauncher.launch("*/*")
+            },
+            onRecentMediaConfirmed = { items ->
+                showAttachSheet = false
+                if (items.isNotEmpty()) {
+                    pendingAttachments = pendingAttachments + items
+                    Toast.makeText(context, "Attached ${items.size} item(s)", Toast.LENGTH_SHORT).show()
+                }
             }
         )
     }
+
+    // Forward message target conversation picker
+    forwardTargetMessage?.let { srcMsg ->
+        ForwardOrSharePickerDialog(
+            title = "Forward Message",
+            conversations = conversations.filter { it.deletedAtMs == null },
+            onSelectConversation = { dest ->
+                repository.forwardMessage(srcMsg, dest.id, selectedSim)
+                forwardTargetMessage = null
+                Toast.makeText(context, "Forwarded to ${dest.title}", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { forwardTargetMessage = null }
+        )
+    }
+
+    // Offline celebration screen effects overlay (confetti, hearts, fireworks)
+    ScreenEffectsOverlay(
+        effect = activeScreenEffect,
+        onFinished = { activeScreenEffect = null },
+        modifier = Modifier.fillMaxSize()
+    )
 
     // Interactive Quick Preview Modal for inline chat attachments & filtered entities
     EntityQuickPreviewModal(
@@ -1933,7 +2526,7 @@ fun ThreadScreen(
             confirmButton = {
                 Button(onClick = {
                     val mins = delayMinutes.toLongOrNull()?.coerceAtLeast(1L) ?: 60L
-                    val body = draft.trim().ifBlank { "Scheduled check-in" }
+                    val body = draftState.text.toString().trim().ifBlank { "Scheduled check-in" }
                     repository.scheduleMessage(
                         ScheduledMessage(
                             conversationId = conversationId,
@@ -1944,7 +2537,7 @@ fun ThreadScreen(
                             recurrence = recurrence
                         )
                     )
-                    draft = ""
+                    draftState.clearText()
                     showScheduleDialog = false
                     Toast.makeText(context, "Scheduled for $mins min (${recurrence.label})", Toast.LENGTH_SHORT).show()
                 }) { Text("Schedule") }

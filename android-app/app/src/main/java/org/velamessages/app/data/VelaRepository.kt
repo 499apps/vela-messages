@@ -2,23 +2,31 @@ package org.velamessages.app.data
 
 import android.content.Context
 import android.content.SharedPreferences
-import org.velamessages.app.BuildConfig
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.velamessages.app.BuildConfig
 import java.util.Calendar
 import java.util.UUID
 
 /**
  * Single source of truth for Vela Messages state.
- * Backed by reactive `StateFlow`s + `SharedPreferences` for settings, and delegates intelligence,
- * spam evaluation, dedup keys, and exports through [VelaCoreBridge] ([RustEngineAdapter]).
+ * Backed by reactive `StateFlow`s, SQLite WAL persistence ([VelaLocalDatabase]), and
+ * `SharedPreferences` for settings, delegating intelligence, spam evaluation, dedup keys,
+ * and exports through [VelaCoreBridge] ([RustEngineAdapter]).
  */
 class VelaRepository(
     val bridge: VelaCoreBridge = RustEngineAdapter(),
     private val prefs: SharedPreferences? = null,
-    seedSampleData: Boolean = true
+    seedSampleData: Boolean = true,
+    private val localDb: VelaLocalDatabase? = null
 ) {
     private val _conversations = MutableStateFlow<List<Conversation>>(emptyList())
     val conversations: StateFlow<List<Conversation>> = _conversations.asStateFlow()
@@ -80,10 +88,47 @@ class VelaRepository(
     private val _indexedEntities = MutableStateFlow<List<IndexedEntity>>(emptyList())
     val indexedEntities: StateFlow<List<IndexedEntity>> = _indexedEntities.asStateFlow()
 
+    private val _recentEmojis = MutableStateFlow(loadRecentEmojis())
+    val recentEmojis: StateFlow<List<String>> = _recentEmojis.asStateFlow()
+
+    private val _cloudBackupTargets = MutableStateFlow<List<CloudBackupTarget>>(emptyList())
+    val cloudBackupTargets: StateFlow<List<CloudBackupTarget>> = _cloudBackupTargets.asStateFlow()
+
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var persistJob: Job? = null
+
     private val _dedupKeys = mutableSetOf<String>()
 
     init {
-        if (seedSampleData) {
+        val loadedFromDb = localDb?.let { db ->
+            runCatching {
+                if (!db.isEmpty()) db.loadSnapshot() else null
+            }.getOrNull()
+        }
+        if (loadedFromDb != null && (loadedFromDb.conversations.isNotEmpty() || loadedFromDb.cloudTargets.isNotEmpty())) {
+            _conversations.value = loadedFromDb.conversations
+            _messagesByConversation.value = loadedFromDb.messagesByConversation
+            if (loadedFromDb.folders.isNotEmpty()) _folders.value = loadedFromDb.folders
+            _customizations.value = loadedFromDb.customizations
+            if (loadedFromDb.spamRules.isNotEmpty()) _spamRules.value = loadedFromDb.spamRules
+            if (loadedFromDb.whitelist.isNotEmpty()) _whitelist.value = loadedFromDb.whitelist
+            _scheduledMessages.value = loadedFromDb.scheduledMessages
+            _cloudBackupTargets.value = loadedFromDb.cloudTargets
+            loadedFromDb.messagesByConversation.values.flatten().forEach { m ->
+                _dedupKeys.add(
+                    m.dedupKey.ifBlank {
+                        bridge.computeDedupKey(
+                            m.androidMsgId,
+                            normalizeAddress(m.senderAddress),
+                            m.timestamps.sentAtMs,
+                            m.direction,
+                            m.body
+                        )
+                    }
+                )
+            }
+            rebuildEntityIndex()
+        } else if (seedSampleData) {
             val now = System.currentTimeMillis()
             val (convs, msgs, cards) = SeedData.sampleData(now)
             _conversations.value = convs
@@ -371,6 +416,7 @@ class VelaRepository(
         if (rebuildIndex) {
             rebuildEntityIndex()
         }
+        schedulePersist()
         return imported to skipped
     }
 
@@ -760,6 +806,238 @@ class VelaRepository(
             }
             map + (conversationId to updated)
         }
+        val added = _messagesByConversation.value[conversationId]
+            ?.firstOrNull { it.id == messageId }
+            ?.reactions
+            ?.any { it.sender == sender && it.emoji == emoji } == true
+        if (added && sender.equals("Me", ignoreCase = true)) {
+            recordRecentEmoji(emoji)
+        }
+        schedulePersist()
+    }
+
+    fun recordRecentEmoji(emoji: String) {
+        val clean = emoji.trim()
+        if (clean.isEmpty()) return
+        val updated = (listOf(clean) + _recentEmojis.value.filterNot { it == clean }).take(32)
+        _recentEmojis.value = updated
+        prefs?.edit()?.putString("recent_emojis", updated.joinToString("\u001F"))?.apply()
+    }
+
+    fun buildFallbackReactionText(emoji: String, target: Message, isRemoval: Boolean = false): String {
+        val cleanBody = target.body.trim()
+        val label = when {
+            cleanBody.isNotEmpty() && !cleanBody.equals("[Attachment]", ignoreCase = true) ->
+                "\"${cleanBody.take(60)}\""
+            target.attachments.any { it.mimeType.startsWith("image/") } -> "an image"
+            target.attachments.any { it.mimeType.startsWith("video/") } -> "a video"
+            target.attachments.any { it.mimeType.startsWith("audio/") } -> "an audio message"
+            else -> "an attachment"
+        }
+        return if (isRemoval) "Removed $emoji from $label" else "$emoji to $label"
+    }
+
+    fun toggleStarMessage(conversationId: String, messageId: String): Boolean {
+        var nowStarred = false
+        _messagesByConversation.update { map ->
+            val msgs = map[conversationId] ?: return@update map
+            val updated = msgs.map { m ->
+                if (m.id == messageId) {
+                    nowStarred = !m.isStarred
+                    m.copy(isStarred = nowStarred)
+                } else m
+            }
+            map + (conversationId to updated)
+        }
+        schedulePersist()
+        return nowStarred
+    }
+
+    fun bulkStarMessages(conversationId: String, messageIds: Set<String>, starred: Boolean) {
+        if (messageIds.isEmpty()) return
+        _messagesByConversation.update { map ->
+            val msgs = map[conversationId] ?: return@update map
+            map + (conversationId to msgs.map { m -> if (m.id in messageIds) m.copy(isStarred = starred) else m })
+        }
+        schedulePersist()
+    }
+
+    fun bulkDeleteMessages(conversationId: String, messageIds: Set<String>) {
+        if (messageIds.isEmpty()) return
+        _messagesByConversation.update { map ->
+            val msgs = map[conversationId].orEmpty().filterNot { it.id in messageIds }
+            map + (conversationId to msgs)
+        }
+        rebuildEntityIndex()
+        schedulePersist()
+    }
+
+    fun bulkApplyConversations(conversationIds: Set<String>, action: SwipeAction) {
+        conversationIds.forEach { applySwipeAction(it, action) }
+        schedulePersist()
+    }
+
+    fun starredMessages(): List<Pair<Conversation, Message>> {
+        val convMap = _conversations.value.associateBy { it.id }
+        val results = mutableListOf<Pair<Conversation, Message>>()
+        for ((convId, msgs) in _messagesByConversation.value) {
+            val conv = convMap[convId] ?: continue
+            if (conv.deletedAtMs != null) continue
+            for (m in msgs) {
+                if (m.isStarred) results.add(conv to m)
+            }
+        }
+        return results.sortedByDescending { it.second.timestamps.receivedAtMs }
+    }
+
+    fun forwardMessage(sourceMessage: Message, targetConversationId: String, sim: SimInfo?): Message {
+        val copiedAtts = sourceMessage.attachments.map { att ->
+            att.copy(id = UUID.randomUUID().toString(), messageId = "pending")
+        }
+        return queueOutgoingMessage(
+            conversationId = targetConversationId,
+            body = sourceMessage.body,
+            sim = sim,
+            transport = if (copiedAtts.isNotEmpty()) MessageTransport.MMS else MessageTransport.SMS,
+            pendingUndo = false,
+            attachments = copiedAtts
+        )
+    }
+
+    fun onIncomingMms(
+        senderAddress: String,
+        participants: List<String>,
+        displayName: String?,
+        body: String,
+        attachments: List<Attachment>,
+        sentAtMs: Long,
+        receivedAtMs: Long,
+        simSubscriptionId: Int?,
+        simSlot: Int?,
+        isRead: Boolean = false
+    ): Message {
+        val cleanParts = participants.ifEmpty { listOf(senderAddress) }
+        val conv = getOrCreateConversation(
+            address = senderAddress,
+            displayName = displayName,
+            participants = cleanParts
+        )
+        val msgId = "mms_${UUID.randomUUID().toString().take(8)}"
+        val boundAtts = attachments.map { it.copy(messageId = msgId) }
+        val msg = Message(
+            id = msgId,
+            conversationId = conv.id,
+            senderAddress = senderAddress,
+            body = body,
+            direction = MessageDirection.INCOMING,
+            status = MessageStatus.DELIVERED,
+            transport = MessageTransport.MMS,
+            timestamps = TimestampInfo(sentAtMs = sentAtMs, receivedAtMs = receivedAtMs),
+            simSubscriptionId = simSubscriptionId,
+            simSlot = simSlot,
+            isRead = isRead,
+            attachments = boundAtts
+        )
+        _messagesByConversation.update { map ->
+            val current = map[conv.id].orEmpty()
+            map + (conv.id to (current + msg).sortedBy { it.timestamps.receivedAtMs })
+        }
+        val preview = body.ifBlank {
+            when {
+                boundAtts.any { it.mimeType.equals("image/gif", ignoreCase = true) } -> "GIF"
+                boundAtts.any { it.mimeType.startsWith("image/") } -> "📷 Photo"
+                boundAtts.any { it.mimeType.startsWith("video/") } -> "🎬 Video"
+                boundAtts.any { it.mimeType.startsWith("audio/") } -> "🎤 Voice note"
+                boundAtts.isNotEmpty() -> "📎 ${boundAtts.first().fileName ?: "Attachment"}"
+                else -> "MMS"
+            }
+        }
+        _conversations.update { list ->
+            list.map {
+                if (it.id == conv.id) {
+                    it.copy(
+                        unreadCount = if (isRead) it.unreadCount else it.unreadCount + 1,
+                        lastMessageId = msg.id,
+                        lastMessagePreview = preview,
+                        lastMessageAtMs = maxOf(it.lastMessageAtMs, receivedAtMs),
+                        lastSimSlot = simSlot ?: it.lastSimSlot,
+                        lastTransport = MessageTransport.MMS,
+                        deletedAtMs = null
+                    )
+                } else it
+            }
+        }
+        rebuildEntityIndex()
+        schedulePersist()
+        return msg
+    }
+
+    fun upsertCloudBackupTarget(target: CloudBackupTarget) {
+        _cloudBackupTargets.update { list ->
+            list.filterNot { it.provider == target.provider } + target
+        }
+        localDb?.let { db ->
+            persistScope.launch { runCatching { db.saveCloudTargets(_cloudBackupTargets.value) } }
+        }
+    }
+
+    fun removeCloudBackupTarget(provider: CloudBackupProvider) {
+        _cloudBackupTargets.update { list -> list.filterNot { it.provider == provider } }
+        localDb?.let { db ->
+            persistScope.launch { runCatching { db.saveCloudTargets(_cloudBackupTargets.value) } }
+        }
+    }
+
+    fun exportPersistedSnapshot(): PersistedSnapshot = PersistedSnapshot(
+        conversations = _conversations.value,
+        messagesByConversation = _messagesByConversation.value,
+        folders = _folders.value,
+        customizations = _customizations.value,
+        spamRules = _spamRules.value,
+        whitelist = _whitelist.value,
+        scheduledMessages = _scheduledMessages.value,
+        cloudTargets = _cloudBackupTargets.value
+    )
+
+    fun restorePersistedSnapshot(snapshot: PersistedSnapshot) {
+        _conversations.value = snapshot.conversations
+        _messagesByConversation.value = snapshot.messagesByConversation
+        if (snapshot.folders.isNotEmpty()) _folders.value = snapshot.folders
+        _customizations.value = snapshot.customizations
+        if (snapshot.spamRules.isNotEmpty()) _spamRules.value = snapshot.spamRules
+        if (snapshot.whitelist.isNotEmpty()) _whitelist.value = snapshot.whitelist
+        _scheduledMessages.value = snapshot.scheduledMessages
+        if (snapshot.cloudTargets.isNotEmpty()) _cloudBackupTargets.value = snapshot.cloudTargets
+        _dedupKeys.clear()
+        snapshot.messagesByConversation.values.flatten().forEach { m ->
+            _dedupKeys.add(
+                m.dedupKey.ifBlank {
+                    bridge.computeDedupKey(
+                        m.androidMsgId,
+                        normalizeAddress(m.senderAddress),
+                        m.timestamps.sentAtMs,
+                        m.direction,
+                        m.body
+                    )
+                }
+            )
+        }
+        rebuildEntityIndex()
+        schedulePersist()
+    }
+
+    private fun schedulePersist() {
+        val db = localDb ?: return
+        persistJob?.cancel()
+        persistJob = persistScope.launch {
+            delay(250L)
+            runCatching { db.saveSnapshot(exportPersistedSnapshot()) }
+        }
+    }
+
+    private fun loadRecentEmojis(): List<String> {
+        val raw = prefs?.getString("recent_emojis", null) ?: return EmojiCatalog.defaultRecentEmojis
+        return raw.split("\u001F").filter { it.isNotBlank() }.ifEmpty { EmojiCatalog.defaultRecentEmojis }
     }
 
     // ------------------------------------------------------------------------
@@ -1076,7 +1354,14 @@ class VelaRepository(
             webDavAutoSync = p.getBoolean("webdav_auto", false),
             threadNewestFirst = p.getBoolean("thread_newest_first", false),
             compactInbox = p.getBoolean("compact_inbox", false),
-            otpCopyAutoMarkRead = p.getBoolean("otp_copy_auto_mark_read", true)
+            otpCopyAutoMarkRead = p.getBoolean("otp_copy_auto_mark_read", true),
+            sendFallbackReactions = p.getBoolean("send_fallback_reactions", true),
+            screenEffectsEnabled = p.getBoolean("screen_effects_enabled", true),
+            richLinkPreviewsEnabled = p.getBoolean("rich_link_previews_enabled", false),
+            cloudBackupSchedule = runCatching {
+                CloudBackupSchedule.valueOf(p.getString("cloud_backup_schedule", "OFF")!!)
+            }.getOrDefault(CloudBackupSchedule.OFF),
+            cloudBackupRetentionCount = p.getInt("cloud_backup_retention", 5)
         )
     }
 
@@ -1104,6 +1389,11 @@ class VelaRepository(
             putBoolean("thread_newest_first", s.threadNewestFirst)
             putBoolean("compact_inbox", s.compactInbox)
             putBoolean("otp_copy_auto_mark_read", s.otpCopyAutoMarkRead)
+            putBoolean("send_fallback_reactions", s.sendFallbackReactions)
+            putBoolean("screen_effects_enabled", s.screenEffectsEnabled)
+            putBoolean("rich_link_previews_enabled", s.richLinkPreviewsEnabled)
+            putString("cloud_backup_schedule", s.cloudBackupSchedule.name)
+            putInt("cloud_backup_retention", s.cloudBackupRetentionCount)
             apply()
         }
     }
@@ -1117,9 +1407,15 @@ class VelaRepository(
         fun create(context: Context): VelaRepository {
             val prefs = context.getSharedPreferences("vela_settings", Context.MODE_PRIVATE)
             val adapter = RustEngineAdapter()
-            val dbPath = java.io.File(context.filesDir, "vela_messages.db").absolutePath
+            val dbPath = java.io.File(context.filesDir, "vela_rust_engine.db").absolutePath
             adapter.attachRustEngine(dbPath)
-            return VelaRepository(adapter, prefs, seedSampleData = BuildConfig.DEBUG)
+            val localDb = VelaLocalDatabase(context.applicationContext)
+            return VelaRepository(
+                bridge = adapter,
+                prefs = prefs,
+                seedSampleData = BuildConfig.DEBUG,
+                localDb = localDb
+            )
         }
     }
 }

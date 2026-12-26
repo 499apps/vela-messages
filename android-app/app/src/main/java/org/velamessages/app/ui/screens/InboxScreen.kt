@@ -17,8 +17,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,6 +56,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.AlertDialog
@@ -107,6 +110,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import org.velamessages.app.data.Conversation
+import org.velamessages.app.data.DeviceContact
 import org.velamessages.app.data.InboxCategory
 import org.velamessages.app.data.IndexBucket
 import org.velamessages.app.data.IndexedEntity
@@ -114,6 +118,7 @@ import org.velamessages.app.data.SearchQuery
 import org.velamessages.app.data.SimInfo
 import org.velamessages.app.data.SwipeAction
 import org.velamessages.app.data.VelaRepository
+import org.velamessages.app.platform.contacts.queryDeviceContacts
 import org.velamessages.app.platform.security.VaultBiometricManager
 import org.velamessages.app.platform.telephony.DefaultSmsRoleManager
 import org.velamessages.app.platform.telephony.TelephonySyncWorker
@@ -121,6 +126,7 @@ import org.velamessages.app.ui.components.AvatarBadge
 import org.velamessages.app.ui.components.EntityMediaCarouselRow
 import org.velamessages.app.ui.components.EntityPreviewBanner
 import org.velamessages.app.ui.components.EntityQuickPreviewModal
+import org.velamessages.app.ui.components.NewChatContactDialog
 import org.velamessages.app.ui.components.RotarySelectorOverlay
 import org.velamessages.app.ui.components.SimPillBadge
 import org.velamessages.app.ui.components.SmallRotaryFab
@@ -143,7 +149,8 @@ fun InboxScreen(
     onOpenThread: (String) -> Unit,
     onOpenTrash: () -> Unit,
     onOpenBackup: () -> Unit,
-    onOpenRcs: () -> Unit
+    onOpenRcs: () -> Unit,
+    onOpenStarred: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val allConversations by repository.conversations.collectAsState()
@@ -170,6 +177,8 @@ fun InboxScreen(
     var showMenu by remember { mutableStateOf(false) }
     var showNewChatDialog by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
+    var deviceContacts by remember { mutableStateOf<List<DeviceContact>>(emptyList()) }
+    var selectedConvIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var previewTargetEntity by remember { mutableStateOf<IndexedEntity?>(null) }
     var isDefaultSms by remember { mutableStateOf(DefaultSmsRoleManager.isDefaultSmsApp(context)) }
     var dismissedSyncCompletedAt by remember { mutableStateOf<Long?>(null) }
@@ -338,13 +347,21 @@ fun InboxScreen(
         }
     }
 
+    LaunchedEffect(showNewChatDialog) {
+        if (showNewChatDialog) {
+            deviceContacts = queryDeviceContacts(context)
+        }
+    }
+
     BackHandler(
-        enabled = previewTargetEntity != null ||
+        enabled = selectedConvIds.isNotEmpty() ||
+            previewTargetEntity != null ||
             rotaryOpen ||
             searchExpanded ||
             activeBucket != IndexBucket.CHATS
     ) {
         when {
+            selectedConvIds.isNotEmpty() -> selectedConvIds = emptySet()
             previewTargetEntity != null -> previewTargetEntity = null
             rotaryOpen -> rotaryOpen = false
             searchExpanded -> {
@@ -387,6 +404,34 @@ fun InboxScreen(
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
+            if (selectedConvIds.isNotEmpty()) {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(onClick = { selectedConvIds = emptySet() }) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear selection")
+                        }
+                    },
+                    title = { Text("${selectedConvIds.size} selected", fontWeight = FontWeight.SemiBold) },
+                    actions = {
+                        IconButton(onClick = {
+                            repository.bulkApplyConversations(selectedConvIds, SwipeAction.PIN_TOGGLE)
+                            selectedConvIds = emptySet()
+                        }) { Icon(Icons.Default.PushPin, contentDescription = "Pin selected") }
+                        IconButton(onClick = {
+                            repository.bulkApplyConversations(selectedConvIds, SwipeAction.MARK_READ_UNREAD)
+                            selectedConvIds = emptySet()
+                        }) { Icon(Icons.Default.MarkEmailRead, contentDescription = "Mark selected read") }
+                        IconButton(onClick = {
+                            repository.bulkApplyConversations(selectedConvIds, SwipeAction.ARCHIVE)
+                            selectedConvIds = emptySet()
+                        }) { Icon(Icons.Default.Archive, contentDescription = "Archive selected") }
+                        IconButton(onClick = {
+                            repository.bulkApplyConversations(selectedConvIds, SwipeAction.DELETE)
+                            selectedConvIds = emptySet()
+                        }) { Icon(Icons.Default.Delete, contentDescription = "Delete selected") }
+                    }
+                )
+            } else {
             TopAppBar(
                 title = {
                     if (!searchExpanded) {
@@ -444,6 +489,11 @@ fun InboxScreen(
                         }
                         DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                             DropdownMenuItem(
+                                text = { Text("Starred Messages") },
+                                leadingIcon = { Icon(Icons.Default.Star, null) },
+                                onClick = { showMenu = false; onOpenStarred() }
+                            )
+                            DropdownMenuItem(
                                 text = { Text("New Folder") },
                                 leadingIcon = { Icon(Icons.Default.Add, null) },
                                 onClick = { showMenu = false; showNewFolderDialog = true }
@@ -467,6 +517,7 @@ fun InboxScreen(
                     }
                 }
             )
+            }
         },
         floatingActionButton = {
             Column(
@@ -1090,15 +1141,22 @@ fun InboxScreen(
                             SectionLabel("PINNED (${pinned.size})")
                         }
                         items(pinned, key = { "pin_${it.id}" }) { conv ->
+                            val isSelected = conv.id in selectedConvIds
                             SwipeableConversationRow(
                                 conversation = conv,
                                 sims = sims,
                                 compact = settings.compactInbox,
+                                isSelected = isSelected,
                                 swipeLeftAction = settings.swipeLeftAction,
                                 swipeRightAction = settings.swipeRightAction,
                                 onSwipe = { action -> handleSwipeWithUndo(conv, action) },
+                                onLongClick = {
+                                    selectedConvIds = if (isSelected) selectedConvIds - conv.id else selectedConvIds + conv.id
+                                },
                                 onClick = {
-                                    if (conv.isVaultLocked && !settings.vaultUnlocked && activity != null) {
+                                    if (selectedConvIds.isNotEmpty()) {
+                                        selectedConvIds = if (isSelected) selectedConvIds - conv.id else selectedConvIds + conv.id
+                                    } else if (conv.isVaultLocked && !settings.vaultUnlocked && activity != null) {
                                         VaultBiometricManager.authenticate(
                                             activity = activity,
                                             onSuccess = {
@@ -1124,15 +1182,22 @@ fun InboxScreen(
                             }
                         }
                         items(regular, key = { it.id }) { conv ->
+                            val isSelected = conv.id in selectedConvIds
                             SwipeableConversationRow(
                                 conversation = conv,
                                 sims = sims,
                                 compact = settings.compactInbox,
+                                isSelected = isSelected,
                                 swipeLeftAction = settings.swipeLeftAction,
                                 swipeRightAction = settings.swipeRightAction,
                                 onSwipe = { action -> handleSwipeWithUndo(conv, action) },
+                                onLongClick = {
+                                    selectedConvIds = if (isSelected) selectedConvIds - conv.id else selectedConvIds + conv.id
+                                },
                                 onClick = {
-                                    if (conv.isVaultLocked && !settings.vaultUnlocked && activity != null) {
+                                    if (selectedConvIds.isNotEmpty()) {
+                                        selectedConvIds = if (isSelected) selectedConvIds - conv.id else selectedConvIds + conv.id
+                                    } else if (conv.isVaultLocked && !settings.vaultUnlocked && activity != null) {
                                         VaultBiometricManager.authenticate(
                                             activity = activity,
                                             onSuccess = {
@@ -1156,40 +1221,19 @@ fun InboxScreen(
     }
 
     if (showNewChatDialog) {
-        var address by remember { mutableStateOf("") }
-        var name by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showNewChatDialog = false },
-            title = { Text("New Conversation") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = address,
-                        onValueChange = { address = it },
-                        label = { Text("Phone number or address") },
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        label = { Text("Display name (optional)") },
-                        singleLine = true
-                    )
-                }
+        NewChatContactDialog(
+            contacts = deviceContacts,
+            onStartChat = { participants, displayName ->
+                val primary = participants.firstOrNull().orEmpty()
+                val conv = repository.getOrCreateConversation(
+                    address = primary,
+                    displayName = displayName,
+                    participants = participants
+                )
+                showNewChatDialog = false
+                onOpenThread(conv.id)
             },
-            confirmButton = {
-                Button(
-                    enabled = address.isNotBlank(),
-                    onClick = {
-                        val conv = repository.getOrCreateConversation(address.trim(), name.trim().ifBlank { null })
-                        showNewChatDialog = false
-                        onOpenThread(conv.id)
-                    }
-                ) { Text("Start") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showNewChatDialog = false }) { Text("Cancel") }
-            }
+            onDismiss = { showNewChatDialog = false }
         )
     }
 
@@ -1437,15 +1481,17 @@ private fun IndexedEntityCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun SwipeableConversationRow(
     conversation: Conversation,
     sims: List<SimInfo>,
     compact: Boolean = false,
+    isSelected: Boolean = false,
     swipeLeftAction: SwipeAction,
     swipeRightAction: SwipeAction,
     onSwipe: (SwipeAction) -> Unit,
+    onLongClick: () -> Unit = {},
     onClick: () -> Unit
 ) {
     val dismissState = rememberSwipeToDismissBoxState(
@@ -1494,8 +1540,12 @@ private fun SwipeableConversationRow(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onClick),
-            color = MaterialTheme.colorScheme.surface
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = onLongClick
+                ),
+            color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+            else MaterialTheme.colorScheme.surface
         ) {
             Row(
                 modifier = Modifier
@@ -1506,7 +1556,8 @@ private fun SwipeableConversationRow(
                 AvatarBadge(
                     title = conversation.title,
                     seed = conversation.id.hashCode(),
-                    size = if (compact) 40.dp else 46.dp
+                    size = if (compact) 40.dp else 46.dp,
+                    phoneNumber = if (!conversation.isGroup) conversation.participants.firstOrNull() else null
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {

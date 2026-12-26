@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="vela_mms_cache" path="vela_mms/" />
+    <cache-path name="vela_gifs_cache" path="vela_gifs/" />
+    <cache-path name="vela_camera_cache" path="vela_camera/" />
+    <cache-path name="vela_voice_cache" path="vela_voice/" />
+    <cache-path name="vela_backups_cache" path="vela_backups/" />
+
+    <files-path name="vela_mms_files" path="vela_mms/" />
+    <files-path name="vela_gifs_files" path="vela_gifs/" />
+    <files-path name="vela_camera_files" path="vela_camera/" />
+    <files-path name="vela_voice_files" path="vela_voice/" />
+    <files-path name="vela_backups_files" path="vela_backups/" />
+</paths>

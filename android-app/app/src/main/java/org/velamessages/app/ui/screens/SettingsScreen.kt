@@ -66,7 +66,8 @@ fun SettingsScreen(
     repository: VelaRepository,
     onOpenRcs: () -> Unit,
     onOpenBackup: () -> Unit,
-    onOpenTrash: () -> Unit
+    onOpenTrash: () -> Unit,
+    onOpenStarred: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val settings by repository.settings.collectAsState()
@@ -241,6 +242,27 @@ fun SettingsScreen(
                         checked = settings.otpCopyAutoMarkRead,
                         onToggle = { repository.updateSettings { s -> s.copy(otpCopyAutoMarkRead = it) } }
                     )
+                    ToggleRow(
+                        label = "Send Fallback Reactions via SMS",
+                        subtitle = "Sends SMS reaction text so recipients on older phones see your emoji",
+                        checked = settings.sendFallbackReactions,
+                        onToggle = { repository.updateSettings { s -> s.copy(sendFallbackReactions = it) } },
+                        modifier = Modifier.testTag("settings_toggle_fallback_reactions")
+                    )
+                    ToggleRow(
+                        label = "Celebration Screen Effects",
+                        subtitle = "Offline confetti, hearts, and fireworks on birthday/congrats messages",
+                        checked = settings.screenEffectsEnabled,
+                        onToggle = { repository.updateSettings { s -> s.copy(screenEffectsEnabled = it) } },
+                        modifier = Modifier.testTag("settings_toggle_screen_effects")
+                    )
+                    ToggleRow(
+                        label = "Rich Link Previews (Opt-In)",
+                        subtitle = "Fetches HTTPS title & summary inside chat bubbles when enabled",
+                        checked = settings.richLinkPreviewsEnabled,
+                        onToggle = { repository.updateSettings { s -> s.copy(richLinkPreviewsEnabled = it) } },
+                        modifier = Modifier.testTag("settings_toggle_rich_links")
+                    )
                     Text("MMS Image Compression Cap: ${settings.mmsCompressionCapKb} KB", style = MaterialTheme.typography.labelMedium)
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -342,6 +364,9 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        OutlinedButton(onClick = onOpenStarred, modifier = Modifier.fillMaxWidth()) {
+                            Text("Starred Messages", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
                         OutlinedButton(onClick = onOpenRcs, modifier = Modifier.fillMaxWidth()) {
                             Text("RCS Transport Setup", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
@@ -457,10 +482,11 @@ private fun ToggleRow(
     checked: Boolean,
     onToggle: (Boolean) -> Unit,
     subtitle: String? = null,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(

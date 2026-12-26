@@ -1,0 +1,3 @@
+• Full Emoji Range & Animated GIFs: Searchable 440+ emoji picker & expandable "+" reaction picker, animated GIF89a studio (24 presets + custom text GIFs), native keyboard GIFs, and live GIF playback.
+• Cloud Folder Backup: Encrypted AES-256-GCM .velabak backups to Google Drive, OneDrive, Dropbox & local folders with auto-scheduling.
+• Real MMS 1.2, Voice Notes, Notification Direct Reply, Starred Messages, Multi-Select, Forwarding, Contact Photos, Share Sheet & Offline Effects.

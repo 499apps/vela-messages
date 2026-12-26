@@ -4,14 +4,20 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
+import android.graphics.drawable.Animatable
+import android.graphics.drawable.Drawable
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
 import android.view.Surface as AndroidSurface
 import android.view.TextureView
+import android.widget.ImageView
+import java.io.File
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -315,6 +321,93 @@ private val PREVIEW_IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp", "gif", "hei
 private val PREVIEW_VIDEO_EXTS = setOf("mp4", "mov", "webm", "mkv", "3gp", "m4v", "avi")
 private val PREVIEW_AUDIO_EXTS = setOf("mp3", "m4a", "ogg", "opus", "wav", "amr", "aac")
 
+fun isGifAttachment(fileName: String, mimeType: String? = null, uri: String? = null): Boolean {
+    val mime = mimeType?.lowercase(Locale.ROOT).orEmpty()
+    if (mime == "image/gif") return true
+    val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    if (ext == "gif") return true
+    val uriPath = uri?.substringBefore('?')?.lowercase(Locale.ROOT).orEmpty()
+    return uriPath.endsWith(".gif")
+}
+
+@Composable
+fun AnimatedGifView(
+    uriString: String?,
+    contentDescription: String,
+    contentScale: ContentScale = ContentScale.Crop,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val drawable by produceState<Drawable?>(initialValue = null, uriString) {
+        if (!isRealLocalUri(uriString)) {
+            value = null
+            return@produceState
+        }
+        value = withContext(Dispatchers.IO) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                runCatching {
+                    val uri = Uri.parse(uriString)
+                    val source = if (uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()) {
+                        ImageDecoder.createSource(File(uri.path!!))
+                    } else {
+                        ImageDecoder.createSource(context.contentResolver, uri)
+                    }
+                    ImageDecoder.decodeDrawable(source)
+                }.getOrNull()
+            } else {
+                null
+            }
+        }
+    }
+
+    if (drawable != null) {
+        DisposableEffect(drawable) {
+            val anim = drawable as? Animatable
+            anim?.start()
+            onDispose {
+                anim?.stop()
+                drawable?.callback = null
+            }
+        }
+        AndroidView(
+            factory = { ctx ->
+                ImageView(ctx).apply { adjustViewBounds = false }
+            },
+            update = { iv ->
+                iv.scaleType = if (contentScale == ContentScale.Crop) {
+                    ImageView.ScaleType.CENTER_CROP
+                } else {
+                    ImageView.ScaleType.FIT_CENTER
+                }
+                iv.contentDescription = contentDescription
+                if (iv.drawable !== drawable) {
+                    iv.setImageDrawable(drawable)
+                }
+                val anim = drawable as? Animatable
+                if (anim != null && !anim.isRunning) {
+                    anim.start()
+                }
+            },
+            onRelease = { iv ->
+                (iv.drawable as? Animatable)?.stop()
+                iv.drawable?.callback = null
+                iv.setImageDrawable(null)
+            },
+            modifier = modifier
+        )
+    } else {
+        val fallbackBmp = rememberLocalImageBitmap(uriString, maxDimensionPx = 720)
+        if (fallbackBmp != null) {
+            Image(
+                bitmap = fallbackBmp,
+                contentDescription = contentDescription,
+                contentScale = contentScale,
+                modifier = modifier
+            )
+        }
+    }
+}
+
 fun isImageAttachment(fileName: String, mimeType: String?): Boolean {
     val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
     return mimeType?.lowercase(Locale.ROOT)?.startsWith("image/") == true || ext in PREVIEW_IMAGE_EXTS
@@ -500,7 +593,8 @@ fun EntityPreviewBanner(
             heightDp = 168.dp,
             showPreviewPill = !compactTile,
             onClick = onQuickPreview,
-            modifier = modifier
+            modifier = modifier,
+            mimeType = entity.mimeType
         )
         IndexBucket.VIDEOS -> InlineVideoPlayerCard(
             fileName = entity.value,
@@ -579,9 +673,11 @@ private fun PhotoPreviewBanner(
     heightDp: Dp,
     showPreviewPill: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    mimeType: String? = null
 ) {
-    val realBitmap = rememberLocalImageBitmap(uri, maxDimensionPx = if (heightDp > 220.dp) 1280 else 720)
+    val isGif = remember(fileName, mimeType, uri) { isGifAttachment(fileName, mimeType, uri) }
+    val realBitmap = if (isGif) null else rememberLocalImageBitmap(uri, maxDimensionPx = if (heightDp > 220.dp) 1280 else 720)
     val metaText = remember(width, height, byteSize) {
         buildList {
             if (width != null && height != null && width > 0 && height > 0) add("${width}×${height}")
@@ -598,7 +694,14 @@ private fun PhotoPreviewBanner(
             .background(Color(0xFF0F172A))
             .clickable(onClick = onClick)
     ) {
-        if (realBitmap != null) {
+        if (isGif && isRealLocalUri(uri)) {
+            AnimatedGifView(
+                uriString = uri,
+                contentDescription = fileName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (realBitmap != null) {
             Image(
                 bitmap = realBitmap,
                 contentDescription = fileName,
@@ -610,6 +713,28 @@ private fun PhotoPreviewBanner(
                 fileName = fileName,
                 modifier = Modifier.fillMaxSize()
             )
+        }
+
+        if (isGif) {
+            Surface(
+                color = Color.Black.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp)
+                    .testTag("gif_badge")
+            ) {
+                Text(
+                    text = "GIF",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
         }
 
         if (showPreviewPill) {
@@ -2412,7 +2537,8 @@ fun MediaCarouselRow(
                         heightDp = 176.dp,
                         showPreviewPill = false,
                         onClick = { onAttachmentClick(att) },
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize(),
+                        mimeType = att.mimeType
                     )
                     isVid -> InlineVideoPlayerCard(
                         fileName = fileName,
@@ -2495,7 +2621,8 @@ fun EntityMediaCarouselRow(
                         heightDp = cardHeightDp,
                         showPreviewPill = false,
                         onClick = { onEntityClick(ent) },
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize(),
+                        mimeType = ent.mimeType
                     )
                     IndexBucket.VIDEOS -> InlineVideoPlayerCard(
                         fileName = ent.value,
@@ -2552,7 +2679,8 @@ fun EntityMediaCarouselRow(
                         heightDp = cardHeightDp,
                         showPreviewPill = false,
                         onClick = { onEntityClick(ent) },
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize(),
+                        mimeType = ent.mimeType
                     )
                     IndexBucket.VIDEOS -> InlineVideoPlayerCard(
                         fileName = ent.value,
@@ -2805,7 +2933,8 @@ fun AttachmentBubblePreview(
             heightDp = 150.dp,
             showPreviewPill = false,
             onClick = onClick,
-            modifier = modifier
+            modifier = modifier,
+            mimeType = attachment.mimeType
         )
     } else if (isVideo) {
         InlineVideoPlayerCard(
@@ -3014,7 +3143,8 @@ fun EntityQuickPreviewModal(
                                     height = entity.height,
                                     heightDp = 210.dp,
                                     showPreviewPill = true,
-                                    onClick = { fullScreenZoomOpen = true }
+                                    onClick = { fullScreenZoomOpen = true },
+                                    mimeType = entity.mimeType
                                 )
                                 IndexBucket.VIDEOS -> InlineVideoPlayerCard(
                                     fileName = entity.value,
@@ -3275,7 +3405,14 @@ fun EntityQuickPreviewModal(
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    if (realBmp != null) {
+                    if (isGifAttachment(entity.value, entity.mimeType, entity.uri) && isRealLocalUri(entity.uri)) {
+                        AnimatedGifView(
+                            uriString = entity.uri,
+                            contentDescription = entity.value,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else if (realBmp != null) {
                         Image(
                             bitmap = realBmp,
                             contentDescription = entity.value,

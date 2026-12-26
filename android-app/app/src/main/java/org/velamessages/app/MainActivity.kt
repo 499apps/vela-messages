@@ -3,8 +3,10 @@ package org.velamessages.app
 import android.Manifest
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import androidx.core.content.IntentCompat
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -15,6 +17,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.fragment.app.FragmentActivity
+import org.velamessages.app.data.Attachment
+import org.velamessages.app.data.PendingSharePayload
 import org.velamessages.app.data.ThemeMode
 import org.velamessages.app.platform.notifications.VelaNotificationManager
 import org.velamessages.app.platform.telephony.SimHelper
@@ -25,6 +29,7 @@ import org.velamessages.app.ui.theme.VelaTheme
 class MainActivity : FragmentActivity() {
 
     private val initialConversationId = mutableStateOf<String?>(null)
+    private val pendingSharePayload = mutableStateOf<PendingSharePayload?>(null)
 
     private val runtimePermissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -71,7 +76,9 @@ class MainActivity : FragmentActivity() {
                     repository = app.repository,
                     undoSendController = app.undoSendController,
                     initialConversationId = initialConversationId.value,
-                    onConsumeInitialConversation = { initialConversationId.value = null }
+                    onConsumeInitialConversation = { initialConversationId.value = null },
+                    pendingSharePayload = pendingSharePayload.value,
+                    onConsumeSharePayload = { pendingSharePayload.value = null }
                 )
             }
         }
@@ -88,6 +95,30 @@ class MainActivity : FragmentActivity() {
         val fromNotif = intent.getStringExtra(VelaNotificationManager.EXTRA_CONVERSATION_ID)
         if (!fromNotif.isNullOrBlank()) {
             initialConversationId.value = fromNotif
+            return
+        }
+
+        val action = intent.action
+        if (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+            val sharedUris: List<Uri> = if (action == Intent.ACTION_SEND_MULTIPLE) {
+                IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+            } else {
+                listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+            }
+            val atts = sharedUris.map { uri ->
+                val mime = contentResolver.getType(uri) ?: intent.type ?: "application/octet-stream"
+                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "shared_item"
+                Attachment(
+                    messageId = "pending",
+                    mimeType = mime,
+                    fileName = name,
+                    localUri = uri.toString()
+                )
+            }
+            if (!sharedText.isNullOrBlank() || atts.isNotEmpty()) {
+                pendingSharePayload.value = PendingSharePayload(text = sharedText, attachments = atts)
+            }
             return
         }
 

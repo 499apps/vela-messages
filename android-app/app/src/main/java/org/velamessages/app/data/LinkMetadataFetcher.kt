@@ -1,0 +1,307 @@
+package org.velamessages.app.data
+
+import android.util.LruCache
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
+import java.nio.charset.Charset
+
+data class RichLinkPreview(
+    val url: String,
+    val title: String?,
+    val description: String?,
+    val siteName: String?
+)
+
+private val META_TAG_REGEX = Regex("<meta\\b([^>]*)>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+private val META_ATTR_REGEX = Regex("([a-zA-Z_:.-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+))")
+private val TITLE_TAG_REGEX = Regex("<title\\b[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+private val HTML_ENTITY_REGEX = Regex("&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);")
+private val COLLAPSE_WS_REGEX = Regex("\\s+")
+private val CHARSET_REGEX = Regex("charset=([\\w-]+)", RegexOption.IGNORE_CASE)
+
+/**
+ * Parses OpenGraph (`og:title`, `og:description`, `og:site_name`) and `<title>` metadata from [html].
+ * Rejects non-HTTPS URLs and returns `null` when no meaningful title or description is found.
+ */
+fun parseOpenGraphMeta(url: String, html: String): RichLinkPreview? {
+    val cleanUrl = url.trim()
+    if (!isHttpsUrl(cleanUrl)) return null
+    if (html.isBlank()) return null
+
+    var ogTitle: String? = null
+    var twitterTitle: String? = null
+    var ogDescription: String? = null
+    var twitterDescription: String? = null
+    var metaDescription: String? = null
+    var ogSiteName: String? = null
+
+    for (match in META_TAG_REGEX.findAll(html)) {
+        val attrs = HashMap<String, String>(4)
+        for (attr in META_ATTR_REGEX.findAll(match.groupValues[1])) {
+            val key = attr.groupValues[1].lowercase()
+            val value = attr.groupValues[2].ifEmpty { attr.groupValues[3] }.ifEmpty { attr.groupValues[4] }
+            attrs[key] = value
+        }
+        val content = attrs["content"]?.let(::cleanMetaText)?.takeIf { it.isNotEmpty() } ?: continue
+        val prop = (attrs["property"] ?: attrs["name"])?.lowercase() ?: continue
+        when (prop) {
+            "og:title" -> if (ogTitle == null) ogTitle = content
+            "twitter:title" -> if (twitterTitle == null) twitterTitle = content
+            "og:description" -> if (ogDescription == null) ogDescription = content
+            "twitter:description" -> if (twitterDescription == null) twitterDescription = content
+            "description" -> if (metaDescription == null) metaDescription = content
+            "og:site_name" -> if (ogSiteName == null) ogSiteName = content
+        }
+    }
+
+    val htmlTitle = TITLE_TAG_REGEX.find(html)
+        ?.groupValues
+        ?.getOrNull(1)
+        ?.let(::cleanMetaText)
+        ?.takeIf { it.isNotEmpty() }
+
+    val resolvedTitle = (ogTitle ?: twitterTitle ?: htmlTitle)?.take(160)
+    val resolvedDescription = (ogDescription ?: twitterDescription ?: metaDescription)?.take(280)
+    val resolvedSiteName = ogSiteName?.take(80)
+
+    if (resolvedTitle == null && resolvedDescription == null) return null
+
+    return RichLinkPreview(
+        url = cleanUrl,
+        title = resolvedTitle,
+        description = resolvedDescription,
+        siteName = resolvedSiteName
+    )
+}
+
+private fun isHttpsUrl(raw: String): Boolean {
+    if (!raw.startsWith("https://", ignoreCase = true)) return false
+    return runCatching {
+        val uri = URI(raw)
+        uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()
+    }.getOrDefault(false)
+}
+
+private fun cleanMetaText(raw: String): String {
+    val unescaped = unescapeHtmlEntities(raw)
+    return COLLAPSE_WS_REGEX.replace(unescaped, " ").trim()
+}
+
+private fun unescapeHtmlEntities(input: String): String =
+    HTML_ENTITY_REGEX.replace(input) { match ->
+        val token = match.groupValues[1]
+        when {
+            token.equals("amp", ignoreCase = true) -> "&"
+            token.equals("lt", ignoreCase = true) -> "<"
+            token.equals("gt", ignoreCase = true) -> ">"
+            token.equals("quot", ignoreCase = true) -> "\""
+            token.equals("apos", ignoreCase = true) -> "'"
+            token.equals("nbsp", ignoreCase = true) -> " "
+            token.startsWith("#x", ignoreCase = true) -> {
+                val cp = token.substring(2).toIntOrNull(16)
+                if (cp != null && Character.isValidCodePoint(cp)) String(Character.toChars(cp)) else match.value
+            }
+            token.startsWith("#") -> {
+                val cp = token.substring(1).toIntOrNull(10)
+                if (cp != null && Character.isValidCodePoint(cp)) String(Character.toChars(cp)) else match.value
+            }
+            else -> match.value
+        }
+    }
+
+object LinkMetadataFetcher {
+
+    private const val CONNECT_TIMEOUT_MS = 4_000
+    private const val READ_TIMEOUT_MS = 4_000
+    private const val MAX_HTML_BYTES = 64 * 1024
+
+    private val cacheLock = Any()
+    private val cache = LruCache<String, RichLinkPreview>(64)
+
+    /**
+     * Fetches OpenGraph metadata for an HTTPS [url] when [enabled] is `true`.
+     * Strict privacy guarantees: HTTPS-only, zero cookies, 4s timeout, max 64 KB download.
+     */
+    suspend fun fetchIfEnabled(url: String, enabled: Boolean): RichLinkPreview? {
+        if (!enabled) return null
+        val cleanUrl = url.trim()
+        if (!isHttpsUrl(cleanUrl)) return null
+
+        synchronized(cacheLock) {
+            cache.get(cleanUrl)?.let { return it }
+        }
+
+        return withContext(Dispatchers.IO) {
+            var connection: HttpURLConnection? = null
+            try {
+                connection = (URL(cleanUrl).openConnection() as? HttpURLConnection) ?: return@withContext null
+                connection.instanceFollowRedirects = true
+                connection.connectTimeout = CONNECT_TIMEOUT_MS
+                connection.readTimeout = READ_TIMEOUT_MS
+                connection.useCaches = false
+                connection.setRequestProperty("Accept", "text/html,application/xhtml+xml")
+                connection.setRequestProperty("Accept-Encoding", "identity")
+                connection.setRequestProperty("User-Agent", "VelaMessages/1.2 LinkPreview")
+                connection.connect()
+
+                val finalUrl = connection.url?.toString().orEmpty()
+                if (!isHttpsUrl(finalUrl)) return@withContext null
+
+                val status = connection.responseCode
+                if (status !in 200..299) return@withContext null
+
+                val contentType = connection.contentType.orEmpty()
+                if (contentType.isNotEmpty() &&
+                    !contentType.contains("text/html", ignoreCase = true) &&
+                    !contentType.contains("application/xhtml+xml", ignoreCase = true)
+                ) {
+                    return@withContext null
+                }
+
+                val charsetName = CHARSET_REGEX.find(contentType)?.groupValues?.getOrNull(1)
+                val charset = runCatching {
+                    if (charsetName != null) Charset.forName(charsetName) else Charsets.UTF_8
+                }.getOrDefault(Charsets.UTF_8)
+
+                val bodyBytes = ByteArrayOutputStream(8192)
+                connection.inputStream.use { input ->
+                    val buffer = ByteArray(4096)
+                    var remaining = MAX_HTML_BYTES
+                    while (remaining > 0) {
+                        val read = input.read(buffer, 0, minOf(buffer.size, remaining))
+                        if (read <= 0) break
+                        bodyBytes.write(buffer, 0, read)
+                        remaining -= read
+                    }
+                }
+
+                val html = bodyBytes.toString(charset.name())
+                val preview = parseOpenGraphMeta(cleanUrl, html)
+                if (preview != null) {
+                    synchronized(cacheLock) {
+                        cache.put(cleanUrl, preview)
+                    }
+                }
+                preview
+            } catch (_: Throwable) {
+                null
+            } finally {
+                runCatching { connection?.disconnect() }
+            }
+        }
+    }
+}
+
+@Composable
+fun BubbleLinkPreviewCard(
+    url: String,
+    richPreview: RichLinkPreview?,
+    isOutgoing: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val host = runCatching { URI(url.trim()).host?.removePrefix("www.") }.getOrNull()
+        ?.takeIf { it.isNotBlank() }
+        ?: url.trim()
+    val containerColor = if (isOutgoing) {
+        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.14f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val primaryText = if (isOutgoing) {
+        MaterialTheme.colorScheme.onPrimary
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val secondaryText = if (isOutgoing) {
+        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        color = containerColor,
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Language,
+                    contentDescription = null,
+                    tint = secondaryText,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = richPreview?.siteName?.takeIf { it.isNotBlank() } ?: host,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = secondaryText,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            val title = richPreview?.title?.takeIf { it.isNotBlank() }
+            val description = richPreview?.description?.takeIf { it.isNotBlank() }
+            if (title != null) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = primaryText,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (description != null) {
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = secondaryText,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else if (title == null) {
+                Text(
+                    text = url.trim(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = primaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}

@@ -1,5 +1,6 @@
 package org.velamessages.app.ui.components
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
@@ -14,17 +15,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.velamessages.app.data.MessageTransport
 import org.velamessages.app.data.SimInfo
+import org.velamessages.app.platform.contacts.rememberContactPhoto
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 @Composable
-fun AvatarBadge(title: String, seed: Int, modifier: Modifier = Modifier, size: Dp = 44.dp) {
+fun AvatarBadge(
+    title: String,
+    seed: Int,
+    modifier: Modifier = Modifier,
+    size: Dp = 44.dp,
+    phoneNumber: String? = null
+) {
     val palette = listOf(
         Color(0xFF0284C7),
         Color(0xFF4F46E5),
@@ -39,6 +48,7 @@ fun AvatarBadge(title: String, seed: Int, modifier: Modifier = Modifier, size: D
         .take(2)
         .joinToString("")
         .ifBlank { "?" }
+    val contactPhoto = if (!phoneNumber.isNullOrBlank()) rememberContactPhoto(phoneNumber) else null
 
     Box(
         modifier = modifier
@@ -47,12 +57,21 @@ fun AvatarBadge(title: String, seed: Int, modifier: Modifier = Modifier, size: D
             .background(bg),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = initials,
-            color = Color.White,
-            style = if (size <= 32.dp) MaterialTheme.typography.labelSmall else MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold
-        )
+        if (contactPhoto != null) {
+            Image(
+                bitmap = contactPhoto,
+                contentDescription = title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(size).clip(CircleShape)
+            )
+        } else {
+            Text(
+                text = initials,
+                color = Color.White,
+                style = if (size <= 32.dp) MaterialTheme.typography.labelSmall else MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
     }
 }
 

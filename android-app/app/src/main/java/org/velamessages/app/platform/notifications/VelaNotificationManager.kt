@@ -10,7 +10,11 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
 import org.velamessages.app.MainActivity
 import org.velamessages.app.R
 import org.velamessages.app.data.LockScreenRedaction
@@ -122,11 +126,63 @@ object VelaNotificationManager {
             .setSmallIcon(android.R.drawable.sym_action_chat)
             .setContentTitle(displayTitle)
             .setContentText(displayBody)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(displayBody))
             .setContentIntent(openIntent)
             .setAutoCancel(true)
             .setVisibility(visibility)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+
+        if (!isVaultLocked && redaction == LockScreenRedaction.SHOW_ALL) {
+            val senderPerson = Person.Builder().setName(senderTitle).build()
+            val mePerson = Person.Builder().setName("You").build()
+            val messagingStyle = NotificationCompat.MessagingStyle(mePerson)
+                .addMessage(body, System.currentTimeMillis(), senderPerson)
+            builder.setStyle(messagingStyle)
+        } else {
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(displayBody))
+        }
+
+        // Dynamic conversation shortcut for Android Conversations & sharing
+        if (!isVaultLocked) {
+            runCatching {
+                val shortcutIntent = Intent(context, MainActivity::class.java).apply {
+                    action = Intent.ACTION_VIEW
+                    putExtra(EXTRA_CONVERSATION_ID, conversationId)
+                }
+                val shortcut = ShortcutInfoCompat.Builder(context, "conv_$conversationId")
+                    .setShortLabel(senderTitle.take(24))
+                    .setLongLived(true)
+                    .setIntent(shortcutIntent)
+                    .build()
+                ShortcutManagerCompat.pushDynamicShortcut(context, shortcut)
+                builder.setShortcutId("conv_$conversationId")
+            }
+        }
+
+        // RemoteInput Direct Reply action (Reply directly from notification shade)
+        if (!isVaultLocked) {
+            val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val remoteInput = RemoteInput.Builder(DirectReplyReceiver.KEY_TEXT_REPLY)
+                .setLabel("Reply")
+                .build()
+            val replyIntent = PendingIntent.getBroadcast(
+                context,
+                notifId + 30,
+                Intent(context, DirectReplyReceiver::class.java)
+                    .putExtra(EXTRA_CONVERSATION_ID, conversationId)
+                    .putExtra(EXTRA_NOTIFICATION_ID, notifId),
+                replyFlags
+            )
+            val replyAction = NotificationCompat.Action.Builder(
+                android.R.drawable.ic_menu_send,
+                "Reply",
+                replyIntent
+            ).addRemoteInput(remoteInput).setAllowGeneratedReplies(true).build()
+            builder.addAction(replyAction)
+        }
 
         if (otpCode != null && !isVaultLocked) {
             val copyIntent = PendingIntent.getBroadcast(

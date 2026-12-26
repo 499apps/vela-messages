@@ -5,12 +5,14 @@ import android.app.Application
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import org.velamessages.app.data.VelaRepository
+import org.velamessages.app.platform.background.CloudBackupWorker
 import org.velamessages.app.platform.background.OtpAutoDeleteWorker
 import org.velamessages.app.platform.background.ScheduledMessageWorker
 import org.velamessages.app.platform.background.UndoSendController
 import org.velamessages.app.platform.background.UnreadReminderWorker
 import org.velamessages.app.platform.notifications.VelaNotificationManager
 import org.velamessages.app.platform.rcs.AndroidSipDelegateBridge
+import org.velamessages.app.platform.telephony.MmsDownloadedReceiver
 import org.velamessages.app.platform.telephony.SimHelper
 import org.velamessages.app.platform.telephony.TelephonySyncWorker
 
@@ -46,10 +48,53 @@ class VelaApplication : Application() {
             reason = rcsState.detailReason
         )
 
+        // Wire real decoded MMS payloads directly into repository (photos, videos, animated GIFs, group MMS)
+        MmsDownloadedReceiver.onMmsDecoded = { ctx, decoded, attachments, subId, simSlot ->
+            val sender = decoded.fromAddress?.takeIf { it.isNotBlank() }
+                ?: decoded.recipients.firstOrNull()
+                ?: "MMS"
+            val parts = (listOfNotNull(decoded.fromAddress?.takeIf { it.isNotBlank() }) + decoded.recipients)
+                .distinct()
+                .ifEmpty { listOf(sender) }
+            val msg = repository.onIncomingMms(
+                senderAddress = sender,
+                participants = parts,
+                displayName = null,
+                body = decoded.textBody,
+                attachments = attachments,
+                sentAtMs = decoded.dateEpochMs,
+                receivedAtMs = System.currentTimeMillis(),
+                simSubscriptionId = subId,
+                simSlot = simSlot
+            )
+            val conv = repository.conversations.value.firstOrNull { it.id == msg.conversationId }
+            val redaction = conv?.let { repository.customizationFor(it.id).redactionOverride }
+                ?: repository.settings.value.lockScreenRedaction
+            VelaNotificationManager.showIncomingNotification(
+                context = ctx,
+                conversationId = msg.conversationId,
+                senderTitle = conv?.title ?: sender,
+                body = decoded.textBody.ifBlank {
+                    if (attachments.any { it.mimeType.equals("image/gif", ignoreCase = true) }) "GIF"
+                    else "${attachments.size} attachment(s)"
+                },
+                otpCode = null,
+                isVaultLocked = conv?.isVaultLocked == true,
+                redaction = redaction
+            )
+        }
+
+        // Wire Cloud Backup Worker hooks to live repository snapshot
+        CloudBackupWorker.snapshotProvider = { repository.exportPersistedSnapshot() }
+        CloudBackupWorker.onTargetUpdated = { _, updatedTarget ->
+            repository.upsertCloudBackupTarget(updatedTarget)
+        }
+
         // Schedule periodic background jobs
         OtpAutoDeleteWorker.schedulePeriodic(this)
         UnreadReminderWorker.schedulePeriodic(this)
         ScheduledMessageWorker.schedulePeriodic(this)
+        CloudBackupWorker.schedule(this, repository.settings.value.cloudBackupSchedule)
 
         // Automatically import real SMS history on release builds when permission is already granted
         if (!BuildConfig.DEBUG &&

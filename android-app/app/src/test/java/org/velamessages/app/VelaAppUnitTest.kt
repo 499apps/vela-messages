@@ -8,6 +8,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.velamessages.app.data.AppSettings
 import org.velamessages.app.data.Attachment
+import org.velamessages.app.data.CloudBackupProvider
+import org.velamessages.app.data.CloudBackupTarget
 import org.velamessages.app.data.HistoricalMessageInput
 import org.velamessages.app.data.InboxCategory
 import org.velamessages.app.data.IndexBucket
@@ -778,5 +780,332 @@ class VelaAppUnitTest {
         val afterUnmatched = repo.messagesByConversation.value[conv.id].orEmpty()
         assertEquals(3, afterUnmatched.size)
         assertTrue(afterUnmatched.any { it.body == "Liked \"Older message outside import window\"" })
+    }
+
+    @Test
+    fun v120RepositoryStarForwardBulkFallbackReactionAndIncomingMms() {
+        val repo = VelaRepository(seedSampleData = false)
+        val base = 1_770_000_000_000L
+        val sim = repo.sims.value.first()
+
+        val (m1, _) = requireNotNull(
+            repo.onIncomingSms(
+                senderAddress = "+14155550101",
+                body = "Hello there",
+                sentAtMs = base,
+                receivedAtMs = base,
+                simSubscriptionId = sim.subscriptionId,
+                simSlot = sim.slotIndex
+            )
+        )
+        val (m2, _) = requireNotNull(
+            repo.onIncomingSms(
+                senderAddress = "+14155550102",
+                body = "Second message",
+                sentAtMs = base + 10_000L,
+                receivedAtMs = base + 10_000L,
+                simSubscriptionId = sim.subscriptionId,
+                simSlot = sim.slotIndex
+            )
+        )
+        val (m3, _) = requireNotNull(
+            repo.onIncomingSms(
+                senderAddress = "+14155550101",
+                body = "Third message",
+                sentAtMs = base + 20_000L,
+                receivedAtMs = base + 20_000L,
+                simSubscriptionId = sim.subscriptionId,
+                simSlot = sim.slotIndex
+            )
+        )
+
+        // toggleStarMessage + starredMessages ordering (newest first) & deleted-conv filtering
+        assertTrue(repo.toggleStarMessage(m1.conversationId, m1.id))
+        assertTrue(repo.toggleStarMessage(m2.conversationId, m2.id))
+        val starredBeforeDelete = repo.starredMessages()
+        assertEquals(listOf(m2.id, m1.id), starredBeforeDelete.map { it.second.id })
+
+        repo.softDeleteConversation(m2.conversationId)
+        assertEquals(listOf(m1.id), repo.starredMessages().map { it.second.id })
+        repo.restoreConversation(m2.conversationId)
+        assertEquals(listOf(m2.id, m1.id), repo.starredMessages().map { it.second.id })
+
+        assertFalse(repo.toggleStarMessage(m1.conversationId, m1.id))
+        assertEquals(listOf(m2.id), repo.starredMessages().map { it.second.id })
+
+        // onIncomingMms creates MMS messages and sets expected previews
+        val gifMsg = repo.onIncomingMms(
+            senderAddress = "+14155550103",
+            participants = listOf("+14155550103"),
+            displayName = "GIF Friend",
+            body = "",
+            attachments = listOf(
+                Attachment(
+                    id = "att_gif_in",
+                    messageId = "pending",
+                    mimeType = "image/gif",
+                    fileName = "party_time.gif",
+                    localUri = "content://media/vela/party_time.gif",
+                    byteSize = 128_000L,
+                    width = 240,
+                    height = 160
+                )
+            ),
+            sentAtMs = base + 30_000L,
+            receivedAtMs = base + 30_000L,
+            simSubscriptionId = sim.subscriptionId,
+            simSlot = sim.slotIndex
+        )
+        assertEquals(MessageTransport.MMS, gifMsg.transport)
+        assertEquals(
+            "GIF",
+            repo.conversations.value.first { it.id == gifMsg.conversationId }.lastMessagePreview
+        )
+
+        val photoMsg = repo.onIncomingMms(
+            senderAddress = "+14155550104",
+            participants = listOf("+14155550104"),
+            displayName = "Photo Friend",
+            body = "",
+            attachments = listOf(
+                Attachment(
+                    id = "att_photo_in",
+                    messageId = "pending",
+                    mimeType = "image/jpeg",
+                    fileName = "sunset.jpg",
+                    localUri = "content://media/vela/sunset.jpg",
+                    byteSize = 256_000L
+                )
+            ),
+            sentAtMs = base + 40_000L,
+            receivedAtMs = base + 40_000L,
+            simSubscriptionId = sim.subscriptionId,
+            simSlot = sim.slotIndex
+        )
+        assertEquals(MessageTransport.MMS, photoMsg.transport)
+        assertEquals(
+            "📷 Photo",
+            repo.conversations.value.first { it.id == photoMsg.conversationId }.lastMessagePreview
+        )
+
+        val videoMsg = repo.onIncomingMms(
+            senderAddress = "+14155550105",
+            participants = listOf("+14155550105"),
+            displayName = "Video Friend",
+            body = "",
+            attachments = listOf(
+                Attachment(
+                    id = "att_vid_in",
+                    messageId = "pending",
+                    mimeType = "video/mp4",
+                    fileName = "clip.mp4",
+                    localUri = "content://media/vela/clip.mp4",
+                    byteSize = 512_000L
+                )
+            ),
+            sentAtMs = base + 50_000L,
+            receivedAtMs = base + 50_000L,
+            simSubscriptionId = sim.subscriptionId,
+            simSlot = sim.slotIndex
+        )
+        assertEquals(MessageTransport.MMS, videoMsg.transport)
+        assertEquals(
+            "🎬 Video",
+            repo.conversations.value.first { it.id == videoMsg.conversationId }.lastMessagePreview
+        )
+
+        val audioMsg = repo.onIncomingMms(
+            senderAddress = "+14155550106",
+            participants = listOf("+14155550106"),
+            displayName = "Audio Friend",
+            body = "",
+            attachments = listOf(
+                Attachment(
+                    id = "att_aud_in",
+                    messageId = "pending",
+                    mimeType = "audio/mp4",
+                    fileName = "note.m4a",
+                    localUri = "content://media/vela/note.m4a",
+                    byteSize = 64_000L
+                )
+            ),
+            sentAtMs = base + 60_000L,
+            receivedAtMs = base + 60_000L,
+            simSubscriptionId = sim.subscriptionId,
+            simSlot = sim.slotIndex
+        )
+        assertEquals(MessageTransport.MMS, audioMsg.transport)
+        assertEquals(
+            "🎤 Voice note",
+            repo.conversations.value.first { it.id == audioMsg.conversationId }.lastMessagePreview
+        )
+
+        // forwardMessage preserves body & attachments with fresh IDs and MessageTransport.MMS
+        val sourceWithAtt = photoMsg.copy(body = "Check this sunset")
+        val forwarded = repo.forwardMessage(sourceWithAtt, m1.conversationId, sim)
+        assertEquals(MessageTransport.MMS, forwarded.transport)
+        assertEquals("Check this sunset", forwarded.body)
+        assertEquals(m1.conversationId, forwarded.conversationId)
+        assertTrue(forwarded.id != sourceWithAtt.id)
+        assertEquals(1, forwarded.attachments.size)
+        assertTrue(forwarded.attachments.first().id != photoMsg.attachments.first().id)
+
+        // bulkStarMessages, bulkDeleteMessages, and bulkApplyConversations
+        repo.bulkStarMessages(m1.conversationId, setOf(m1.id, m3.id), starred = true)
+        val c1AfterBulkStar = repo.messagesByConversation.value[m1.conversationId].orEmpty()
+        assertTrue(c1AfterBulkStar.first { it.id == m1.id }.isStarred)
+        assertTrue(c1AfterBulkStar.first { it.id == m3.id }.isStarred)
+
+        repo.bulkStarMessages(m1.conversationId, setOf(m1.id), starred = false)
+        assertFalse(repo.messagesByConversation.value[m1.conversationId].orEmpty().first { it.id == m1.id }.isStarred)
+
+        repo.bulkDeleteMessages(m1.conversationId, setOf(m3.id))
+        assertFalse(repo.messagesByConversation.value[m1.conversationId].orEmpty().any { it.id == m3.id })
+
+        repo.bulkApplyConversations(setOf(m1.conversationId, m2.conversationId), SwipeAction.ARCHIVE)
+        assertTrue(repo.conversations.value.first { it.id == m1.conversationId }.isArchived)
+        assertTrue(repo.conversations.value.first { it.id == m2.conversationId }.isArchived)
+
+        // buildFallbackReactionText for add + removal across text/photo/video/audio targets
+        assertEquals("👍 to \"Hello there\"", repo.buildFallbackReactionText("👍", m1, isRemoval = false))
+        assertEquals("Removed 👍 from \"Hello there\"", repo.buildFallbackReactionText("👍", m1, isRemoval = true))
+        assertEquals("❤️ to an image", repo.buildFallbackReactionText("❤️", photoMsg, isRemoval = false))
+        assertEquals("Removed ❤️ from an image", repo.buildFallbackReactionText("❤️", photoMsg, isRemoval = true))
+        assertEquals("🔥 to a video", repo.buildFallbackReactionText("🔥", videoMsg, isRemoval = false))
+        assertEquals("Removed 🔥 from a video", repo.buildFallbackReactionText("🔥", videoMsg, isRemoval = true))
+        assertEquals("😂 to an audio message", repo.buildFallbackReactionText("😂", audioMsg, isRemoval = false))
+        assertEquals("Removed 😂 from an audio message", repo.buildFallbackReactionText("😂", audioMsg, isRemoval = true))
+
+        // recordRecentEmoji moves to index 0, dedupes, and caps at 32
+        repo.recordRecentEmoji("🚀")
+        assertEquals("🚀", repo.recentEmojis.value.first())
+        assertEquals(1, repo.recentEmojis.value.count { it == "🚀" })
+
+        val fortyEmojis = (0x1F600..0x1F627).map { String(Character.toChars(it)) }
+        fortyEmojis.forEach { repo.recordRecentEmoji(it) }
+        assertEquals(32, repo.recentEmojis.value.size)
+        assertEquals(fortyEmojis.last(), repo.recentEmojis.value.first())
+        assertEquals(repo.recentEmojis.value.size, repo.recentEmojis.value.distinct().size)
+
+        // upsertCloudBackupTarget & removeCloudBackupTarget for Google Drive / OneDrive / Dropbox
+        val gdrive = CloudBackupTarget(
+            provider = CloudBackupProvider.GOOGLE_DRIVE,
+            treeUri = "content://com.google.android.apps.docs.storage/tree/vela_drive",
+            folderDisplayName = "Vela Backups"
+        )
+        val oneDrive = CloudBackupTarget(
+            provider = CloudBackupProvider.ONEDRIVE,
+            treeUri = "content://com.microsoft.skydrive.content.StorageAccessProvider/tree/vela_od",
+            folderDisplayName = "Vela OneDrive"
+        )
+        val dropbox = CloudBackupTarget(
+            provider = CloudBackupProvider.DROPBOX,
+            treeUri = "content://com.dropbox.android.provider.FileSystemProvider/tree/vela_dbx",
+            folderDisplayName = "Vela Dropbox"
+        )
+        repo.upsertCloudBackupTarget(gdrive)
+        repo.upsertCloudBackupTarget(oneDrive)
+        repo.upsertCloudBackupTarget(dropbox)
+        assertEquals(3, repo.cloudBackupTargets.value.size)
+
+        repo.upsertCloudBackupTarget(gdrive.copy(folderDisplayName = "Vela Drive Updated", lastBackupByteSize = 4096L))
+        assertEquals(3, repo.cloudBackupTargets.value.size)
+        assertEquals(
+            "Vela Drive Updated",
+            repo.cloudBackupTargets.value.first { it.provider == CloudBackupProvider.GOOGLE_DRIVE }.folderDisplayName
+        )
+
+        repo.removeCloudBackupTarget(CloudBackupProvider.ONEDRIVE)
+        assertEquals(2, repo.cloudBackupTargets.value.size)
+        assertFalse(repo.cloudBackupTargets.value.any { it.provider == CloudBackupProvider.ONEDRIVE })
+
+        repo.removeCloudBackupTarget(CloudBackupProvider.GOOGLE_DRIVE)
+        repo.removeCloudBackupTarget(CloudBackupProvider.DROPBOX)
+        assertTrue(repo.cloudBackupTargets.value.isEmpty())
+    }
+
+    @Test
+    fun v120HighVolumeImportReactionReconcileAndIndexPerformance() {
+        val repo = VelaRepository(seedSampleData = false)
+        val base = 1_780_000_000_000L
+        val items = ArrayList<HistoricalMessageInput>(1100)
+        var nextId = 1L
+
+        for (c in 0 until 10) {
+            val threadId = 100L + c
+            val phone = "+141555501${c.toString().padStart(2, '0')}"
+            val name = "Contact $c"
+            val convBase = base + c * 10_000_000L
+
+            for (m in 0 until 100) {
+                val ts = convBase + m * 10_000L
+                val body = if (m % 20 == 0) {
+                    "Conv $c msg $m check https://vela.local/item/$c/$m"
+                } else {
+                    "Conv $c msg $m check-in update"
+                }
+                items.add(
+                    HistoricalMessageInput(
+                        androidMsgId = nextId++,
+                        androidThreadId = threadId,
+                        participants = listOf(phone),
+                        displayName = name,
+                        senderAddress = if (m % 2 == 0) phone else "Me",
+                        body = body,
+                        direction = if (m % 2 == 0) MessageDirection.INCOMING else MessageDirection.OUTGOING,
+                        transport = MessageTransport.SMS,
+                        sentAtMs = ts,
+                        receivedAtMs = ts,
+                        simSubscriptionId = 1,
+                        simSlot = 0,
+                        isRead = true
+                    )
+                )
+
+                // Add 10 fallback reaction messages per conversation (100 total)
+                if (m < 10) {
+                    val reactionBody = if (m < 5) "Liked \"$body\"" else "🔥 to \"$body\""
+                    val reactionTs = ts + 1_000L
+                    items.add(
+                        HistoricalMessageInput(
+                            androidMsgId = nextId++,
+                            androidThreadId = threadId,
+                            participants = listOf(phone),
+                            displayName = name,
+                            senderAddress = phone,
+                            body = reactionBody,
+                            direction = MessageDirection.INCOMING,
+                            transport = MessageTransport.SMS,
+                            sentAtMs = reactionTs,
+                            receivedAtMs = reactionTs,
+                            simSubscriptionId = 1,
+                            simSlot = 0,
+                            isRead = true
+                        )
+                    )
+                }
+            }
+        }
+
+        // Sort DATE DESC so fallback reactions arrive mixed with/before their older targets
+        val dateDescBatch = items.sortedByDescending { it.receivedAtMs }
+        assertEquals(1100, dateDescBatch.size)
+
+        val startMs = System.currentTimeMillis()
+        val (imported, skipped) = repo.importHistoricalBatch(dateDescBatch, rebuildIndex = true)
+        val elapsedMs = System.currentTimeMillis() - startMs
+
+        assertEquals(1100, imported)
+        assertEquals(0, skipped)
+        assertEquals(10, repo.conversations.value.size)
+
+        val allMessages = repo.messagesByConversation.value.values.flatten()
+        assertEquals("All 100 fallback reactions must fold cleanly with zero extra bubbles", 1000, allMessages.size)
+        assertEquals("All 100 reactions must attach to their target messages", 100, allMessages.sumOf { it.reactions.size })
+        assertTrue("Entity index should be populated after rebuildIndex = true", repo.indexedEntities.value.isNotEmpty())
+        assertTrue(
+            "Expected high-volume import + reconcile + index < 3000ms, took ${elapsedMs}ms",
+            elapsedMs < 3000L
+        )
     }
 }

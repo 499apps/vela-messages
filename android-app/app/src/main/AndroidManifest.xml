@@ -35,8 +35,17 @@
         android:name="android.permission.PERFORM_IMS_SINGLE_REGISTRATION"
         tools:ignore="ProtectedPermissions" />
 
+    <!-- Voice notes (optional, requested only when tapping Mic) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
     <uses-feature
         android:name="android.hardware.telephony"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.microphone"
         android:required="false" />
 
     <application
@@ -73,7 +82,34 @@
                 <data android:scheme="mms" />
                 <data android:scheme="mmsto" />
             </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
+                <data android:mimeType="audio/*" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
         </activity>
+
+        <!-- FileProvider for MMS PDUs, GIFs, Voice Notes, Camera & Cloud Backups -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/vela_file_paths" />
+        </provider>
 
         <!-- Default SMS Handler: Incoming SMS Receiver -->
         <receiver
@@ -120,6 +156,14 @@
             android:name=".platform.telephony.SmsDeliveredReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".platform.telephony.MmsSentReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".platform.telephony.MmsDownloadedReceiver"
+            android:exported="false" />
+
         <!-- Smart Notification Action Receivers -->
         <receiver
             android:name=".platform.notifications.OtpCopyReceiver"
@@ -127,6 +171,10 @@
 
         <receiver
             android:name=".platform.notifications.MarkReadReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".platform.notifications.DirectReplyReceiver"
             android:exported="false" />
 
         <!-- Local Wi-Fi LAN Companion Sync Foreground Service -->
