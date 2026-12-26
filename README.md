@@ -9,8 +9,8 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-34D399?style=for-the-badge)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-Core%20%2B%20UniFFI%200.28-F97316?style=for-the-badge&logo=rust&logoColor=white)](rust-core/)
-[![Android](https://img.shields.io/badge/Android-8.0%2B%20%7C%20API%2035%20%7C%2016KB-38BDF8?style=for-the-badge&logo=android&logoColor=white)](android-app/)
-[![Release](https://img.shields.io/badge/Release-v1.0.0-8B5CF6?style=for-the-badge)](https://github.com/499apps/vela-messages/releases)
+[![Android](https://img.shields.io/badge/Android-8.0%2B%20%7C%20API%2036%20%7C%2016KB-38BDF8?style=for-the-badge&logo=android&logoColor=white)](android-app/)
+[![Release](https://img.shields.io/badge/Release-v1.2.2-8B5CF6?style=for-the-badge)](https://github.com/499apps/vela-messages/releases)
 [![Zero Telemetry](https://img.shields.io/badge/Telemetry-Zero-10B981?style=for-the-badge)](docs/PRIVACY_POLICY.md)
 
 [Download APK](https://github.com/499apps/vela-messages/releases/latest) · [Website](https://499apps.github.io/vela-messages/) · [Privacy Policy](docs/PRIVACY_POLICY.md) · [Architecture](docs/ARCHITECTURE.md) · [Release Channels](docs/RELEASE_CHANNELS.md)
@@ -42,7 +42,7 @@
 
 ## Why Vela Messages?
 
-- **Mechanical Half-Rotary Thumb Wheel** — Anchored right in the one-handed thumb zone. Flick fast for **fidget-spinner freewheel inertia** with **velocity-matched linear-motor haptics** (`VibrationEffect.Composition`), and tap the centered hub to jump straight into **Chats, Folders, Images, Files, Addresses, Links, Codes, Emails, or Phones**.
+- **Mechanical Half-Rotary Thumb Wheel** — Anchored right in the one-handed thumb zone. Flick fast for **fidget-spinner freewheel inertia** with **velocity-matched linear-motor haptics** (`VibrationEffect.Composition`), and tap the centered hub to jump straight into **Chats, Starred, Folders, Images, Videos, Files, Addresses, Links, Codes, Emails, Phones, or Settings**.
 - **Instant Offline Previews** — Real local photos (downsampled off the main thread), PDF page-1 thumbnails via `PdfRenderer`, spreadsheet/blueprint document sheets, **deterministic offline vector mini-maps** for street addresses & map links, spaced monospace OTP digits, and tracking barcodes — zero network requests.
 - **Pure-Rust Core (`rust-core/`)** — 8 crates compiled for `arm64-v8a`, `armeabi-v7a`, and `x86_64` with **16 KB page-size alignment** for Android 15+, **zero OpenSSL / `aws-lc-sys`**, and **UniFFI 0.28** bindings.
 - **Honest 3-Mode GSMA RCS UP 2.7/3.0** — Runtime `SipDelegateManager` (API 31+) eligibility probe, optional Direct IMS/SIP/MSRP over TLS, and pure-Rust **RFC 9420 MLS E2EE** (`mls-rs`) with seamless SMS/MMS fallback.
@@ -78,7 +78,7 @@
 
 ```mermaid
 flowchart LR
-    UI["Kotlin + Jetpack Compose M3\n(Rotary Wheel · Offline Previews · 9 Screens)"]
+    UI["Kotlin + Jetpack Compose M3\n(Rotary Wheel · Offline Previews · 11 Screens)"]
     FFI["UniFFI 0.28 + JNA 5.17\n(16 KB Page-Aligned)"]
     subgraph RUST["rust-core (8 Pure-Rust Crates — Zero OpenSSL)"]
         DOM["msg-domain"]
@@ -98,7 +98,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/RCS_AND_ADB_GUIDE.md]
 
 ## Install
 
-- **GitHub Releases (Direct APK):** Download `vela-messages-v1.0.0-universal.apk` from [Releases](https://github.com/499apps/vela-messages/releases/latest) (verify with `SHA256SUMS.txt`).
+- **GitHub Releases (Direct APK):** Download `vela-messages-v1.2.2-universal.apk` from [Releases](https://github.com/499apps/vela-messages/releases/latest) (verify with `SHA256SUMS.txt`).
 - **Obtainium:** Import [`release-dist/obtainium-config.json`](release-dist/obtainium-config.json) for automatic GitHub update tracking.
 - **Google Play / F-Droid / Samsung / Amazon / Huawei:** See [docs/RELEASE_CHANNELS.md](docs/RELEASE_CHANNELS.md) and [docs/PLAY_STORE_SUBMISSION.md](docs/PLAY_STORE_SUBMISSION.md).
 
@@ -108,7 +108,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/RCS_AND_ADB_GUIDE.md]
 
 ### Prerequisites
 - Rust stable + `cargo-ndk` + targets: `aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android`
-- JDK 17 + Android SDK 35 + NDK `27.2.12479018`
+- JDK 17 + Android SDK 36 + NDK `27.2.12479018`
 
 ```bash
 # 1. Test & compile pure-Rust native libraries for all 3 Android ABIs
