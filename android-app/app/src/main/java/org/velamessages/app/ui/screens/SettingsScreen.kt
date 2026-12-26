@@ -2,8 +2,8 @@ package org.velamessages.app.ui.screens
 
 import android.os.Build
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,20 +12,25 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -37,12 +42,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.velamessages.app.BuildConfig
 import org.velamessages.app.data.FontChoice
@@ -89,12 +97,16 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         ThemeMode.entries.forEach { mode ->
-                            FilterChip(
+                            StackedOptionButton(
+                                label = mode.label,
                                 selected = settings.themeMode == mode,
                                 onClick = { repository.updateSettings { it.copy(themeMode = mode) } },
-                                label = { Text(mode.label) }
+                                modifier = Modifier.testTag("settings_theme_${mode.name.lowercase()}")
                             )
                         }
                     }
@@ -122,20 +134,24 @@ fun SettingsScreen(
                         onToggle = { repository.updateSettings { s -> s.copy(compactInbox = it) } }
                     )
                     Text("Font Family", style = MaterialTheme.typography.labelMedium)
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        FontChoice.entries.chunked(2).forEach { pair ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                pair.forEach { fc ->
-                                    FilterChip(
-                                        selected = settings.fontChoice == fc,
-                                        onClick = { repository.updateSettings { it.copy(fontChoice = fc) } },
-                                        label = { Text(fc.label, maxLines = 1, softWrap = false) }
-                                    )
-                                }
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FontChoice.entries.forEach { fc ->
+                            val previewFamily = when (fc) {
+                                FontChoice.DEFAULT -> FontFamily.Default
+                                FontChoice.SERIF -> FontFamily.Serif
+                                FontChoice.MONOSPACE -> FontFamily.Monospace
+                                FontChoice.ROUNDED -> FontFamily.SansSerif
                             }
+                            StackedOptionButton(
+                                label = fc.label,
+                                selected = settings.fontChoice == fc,
+                                onClick = { repository.updateSettings { it.copy(fontChoice = fc) } },
+                                fontFamily = previewFamily,
+                                modifier = Modifier.testTag("settings_font_${fc.name.lowercase()}")
+                            )
                         }
                     }
                     Text("Font Scale: %.2fx".format(settings.fontScale), style = MaterialTheme.typography.labelMedium)
@@ -171,28 +187,30 @@ fun SettingsScreen(
                         )
                     }
                     Text("Swipe Left Action", style = MaterialTheme.typography.labelMedium)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         SwipeAction.entries.forEach { act ->
-                            FilterChip(
+                            StackedOptionButton(
+                                label = act.label,
                                 selected = settings.swipeLeftAction == act,
                                 onClick = { repository.updateSettings { it.copy(swipeLeftAction = act) } },
-                                label = { Text(act.label) }
+                                modifier = Modifier.testTag("settings_swipe_left_${act.name.lowercase()}")
                             )
                         }
                     }
                     Text("Swipe Right Action", style = MaterialTheme.typography.labelMedium)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         SwipeAction.entries.forEach { act ->
-                            FilterChip(
+                            StackedOptionButton(
+                                label = act.label,
                                 selected = settings.swipeRightAction == act,
                                 onClick = { repository.updateSettings { it.copy(swipeRightAction = act) } },
-                                label = { Text(act.label) }
+                                modifier = Modifier.testTag("settings_swipe_right_${act.name.lowercase()}")
                             )
                         }
                     }
@@ -203,16 +221,17 @@ fun SettingsScreen(
                         valueRange = 0f..10f,
                         steps = 9
                     )
-                    Text("OTP Auto-Delete Timer: ${settings.otpAutoDeleteHours}h", style = MaterialTheme.typography.labelMedium)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Text("OTP Auto-Delete Timer: ${if (settings.otpAutoDeleteHours == 0) "Off" else "${settings.otpAutoDeleteHours} hours"}", style = MaterialTheme.typography.labelMedium)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         listOf(0, 12, 24, 72).forEach { hrs ->
-                            FilterChip(
+                            StackedOptionButton(
+                                label = if (hrs == 0) "Off" else "$hrs hours",
                                 selected = settings.otpAutoDeleteHours == hrs,
                                 onClick = { repository.updateSettings { it.copy(otpAutoDeleteHours = hrs) } },
-                                label = { Text(if (hrs == 0) "Off" else "${hrs}h") }
+                                modifier = Modifier.testTag("settings_otp_$hrs")
                             )
                         }
                     }
@@ -223,15 +242,16 @@ fun SettingsScreen(
                         onToggle = { repository.updateSettings { s -> s.copy(otpCopyAutoMarkRead = it) } }
                     )
                     Text("MMS Image Compression Cap: ${settings.mmsCompressionCapKb} KB", style = MaterialTheme.typography.labelMedium)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         listOf(300, 600, 1024, 2048).forEach { cap ->
-                            FilterChip(
+                            StackedOptionButton(
+                                label = "$cap KB",
                                 selected = settings.mmsCompressionCapKb == cap,
                                 onClick = { repository.updateSettings { it.copy(mmsCompressionCapKb = cap) } },
-                                label = { Text("${cap} KB") }
+                                modifier = Modifier.testTag("settings_mms_$cap")
                             )
                         }
                     }
@@ -243,15 +263,16 @@ fun SettingsScreen(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Privacy & Encrypted Vault", fontWeight = FontWeight.Bold)
                     Text("Lock-Screen Notification Redaction", style = MaterialTheme.typography.labelMedium)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         LockScreenRedaction.entries.forEach { mode ->
-                            FilterChip(
+                            StackedOptionButton(
+                                label = mode.label,
                                 selected = settings.lockScreenRedaction == mode,
                                 onClick = { repository.updateSettings { it.copy(lockScreenRedaction = mode) } },
-                                label = { Text(mode.label) }
+                                modifier = Modifier.testTag("settings_redaction_${mode.name.lowercase()}")
                             )
                         }
                     }
@@ -274,7 +295,12 @@ fun SettingsScreen(
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Save Vault Passphrase", maxLines = 1, softWrap = false)
+                        Text(
+                            "Save Vault Passphrase",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -308,7 +334,8 @@ fun SettingsScreen(
                         Text(
                             if (syncProgress.isRunning) "Importing Messages…" else "Sync Android SMS History",
                             maxLines = 1,
-                            softWrap = false
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     Column(
@@ -316,13 +343,13 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(onClick = onOpenRcs, modifier = Modifier.fillMaxWidth()) {
-                            Text("RCS Transport Setup", maxLines = 1, softWrap = false)
+                            Text("RCS Transport Setup", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                         OutlinedButton(onClick = onOpenBackup, modifier = Modifier.fillMaxWidth()) {
-                            Text("Backup & Open Exports", maxLines = 1, softWrap = false)
+                            Text("Backup & Open Exports", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                         OutlinedButton(onClick = onOpenTrash, modifier = Modifier.fillMaxWidth()) {
-                            Text("Trash Bin (30-day)", maxLines = 1, softWrap = false)
+                            Text("Trash Bin (30-day)", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -356,6 +383,70 @@ fun SettingsScreen(
             }
 
             Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun StackedOptionButton(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    fontFamily: FontFamily? = null
+) {
+    val containerColor = if (selected) {
+        MaterialTheme.colorScheme.secondaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val contentColor = if (selected) {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val borderColor = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor,
+        contentColor = contentColor,
+        border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontFamily = fontFamily,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 10.dp)
+            )
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = "Selected",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }

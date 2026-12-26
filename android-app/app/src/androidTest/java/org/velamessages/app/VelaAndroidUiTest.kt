@@ -52,5 +52,11 @@ class VelaAndroidUiTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Appearance").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("True AMOLED Pure Black (#000000)").assertIsDisplayed()
+
+        val sys = composeRule.onNodeWithTag("settings_theme_system").getUnclippedBoundsInRoot()
+        val light = composeRule.onNodeWithTag("settings_theme_light").getUnclippedBoundsInRoot()
+        val dark = composeRule.onNodeWithTag("settings_theme_dark").getUnclippedBoundsInRoot()
+        assertTrue("Light theme button must stack below System", light.top >= sys.bottom)
+        assertTrue("Dark theme button must stack below Light", dark.top >= light.bottom)
     }
 }

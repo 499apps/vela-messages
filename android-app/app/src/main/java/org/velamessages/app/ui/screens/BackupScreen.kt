@@ -175,7 +175,12 @@ fun BackupScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Auto-upload daily encrypted snapshot")
+                        Text(
+                            "Auto-upload daily encrypted snapshot",
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp)
+                        )
                         Switch(
                             checked = settings.webDavAutoSync,
                             onCheckedChange = { enabled ->

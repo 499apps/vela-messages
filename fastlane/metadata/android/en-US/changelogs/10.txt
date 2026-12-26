@@ -1,0 +1,4 @@
+What's new in Vela Messages v1.1.3:
+• Redesigned Settings option buttons into full-width vertically stacked buttons with zero text wrapping or right-edge clipping (Theme, Font Family, Swipe Left/Right Actions, OTP Auto-Delete, MMS Compression Cap & Lock-Screen Redaction).
+• Selected options now show a crisp highlighted border and checkmark.
+• Added vertical-stacking & no-overlap UI tests across Robolectric and real-device instrumentation suites.

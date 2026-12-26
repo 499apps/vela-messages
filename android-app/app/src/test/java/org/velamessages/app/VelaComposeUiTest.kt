@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.unit.dp
@@ -423,6 +424,85 @@ class VelaComposeUiTest {
         val labelBounds = composeRule.onNodeWithText("True AMOLED Pure Black (#000000)").getUnclippedBoundsInRoot()
         val switchBounds = composeRule.onNodeWithContentDescription("True AMOLED Pure Black (#000000)").getUnclippedBoundsInRoot()
         assertTrue("Label (${labelBounds.right}) must not overlap Switch (${switchBounds.left})", labelBounds.right <= switchBounds.left)
+    }
+
+    @Test
+    fun settingsScreen_stacksAllOptionButtonsVerticallyWithoutWrap() {
+        val repo = testRepo(seed = true)
+
+        composeRule.setContent {
+            VelaTheme(settings = repo.settings.value) {
+                SettingsScreen(
+                    repository = repo,
+                    onOpenRcs = {},
+                    onOpenBackup = {},
+                    onOpenTrash = {}
+                )
+            }
+        }
+
+        fun assertStackedVertically(tags: List<String>, groupName: String) {
+            for (i in 1 until tags.size) {
+                val prevTag = tags[i - 1]
+                val curTag = tags[i]
+                val curNode = composeRule.onNodeWithTag(curTag)
+                curNode.performScrollTo()
+                curNode.assertIsDisplayed()
+                // Read both nodes in the SAME scroll frame after scrolling cur into view
+                val prev = composeRule.onNodeWithTag(prevTag).getUnclippedBoundsInRoot()
+                val cur = curNode.getUnclippedBoundsInRoot()
+                assertTrue(
+                    "$groupName: $curTag (top=${cur.top}) must stack below $prevTag (bottom=${prev.bottom})",
+                    cur.top >= prev.bottom
+                )
+                assertTrue(
+                    "$groupName: $curTag (left=${cur.left}) must share left edge with $prevTag (left=${prev.left})",
+                    abs(cur.left.value - prev.left.value) < 2f
+                )
+            }
+        }
+
+        assertStackedVertically(
+            listOf("settings_theme_system", "settings_theme_light", "settings_theme_dark"),
+            "Theme Mode"
+        )
+        assertStackedVertically(
+            listOf("settings_font_default", "settings_font_serif", "settings_font_monospace", "settings_font_rounded"),
+            "Font Family"
+        )
+        assertStackedVertically(
+            listOf("settings_swipe_left_none", "settings_swipe_left_archive", "settings_swipe_left_delete"),
+            "Swipe Left Action"
+        )
+        assertStackedVertically(
+            listOf("settings_swipe_right_none", "settings_swipe_right_archive", "settings_swipe_right_delete"),
+            "Swipe Right Action"
+        )
+        assertStackedVertically(
+            listOf("settings_otp_0", "settings_otp_12", "settings_otp_24", "settings_otp_72"),
+            "OTP Auto-Delete"
+        )
+        assertStackedVertically(
+            listOf("settings_mms_300", "settings_mms_600", "settings_mms_1024", "settings_mms_2048"),
+            "MMS Compression Cap"
+        )
+        assertStackedVertically(
+            listOf("settings_redaction_show_all", "settings_redaction_sender_only", "settings_redaction_hide_all"),
+            "Lock-Screen Redaction"
+        )
+
+        // Verify tapping stacked buttons updates repository settings cleanly
+        composeRule.onNodeWithTag("settings_font_serif").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(org.velamessages.app.data.FontChoice.SERIF, repo.settings.value.fontChoice)
+
+        composeRule.onNodeWithTag("settings_otp_72").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(72, repo.settings.value.otpAutoDeleteHours)
+
+        composeRule.onNodeWithTag("settings_redaction_hide_all").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(org.velamessages.app.data.LockScreenRedaction.HIDE_ALL, repo.settings.value.lockScreenRedaction)
     }
 
     @Test
