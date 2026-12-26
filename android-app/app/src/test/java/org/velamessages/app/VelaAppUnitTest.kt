@@ -7,8 +7,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.velamessages.app.data.Attachment
+import org.velamessages.app.data.HistoricalMessageInput
 import org.velamessages.app.data.InboxCategory
 import org.velamessages.app.data.IndexBucket
+import org.velamessages.app.data.MessageDirection
 import org.velamessages.app.data.MessageTransport
 import org.velamessages.app.data.SimInfo
 import org.velamessages.app.data.SpamRule
@@ -18,6 +20,7 @@ import org.velamessages.app.data.SwipeAction
 import org.velamessages.app.data.TimestampInfo
 import org.velamessages.app.data.VelaRepository
 import org.velamessages.app.data.buildLanPairingUri
+import org.velamessages.app.data.canonicalPhoneMatchKey
 import org.velamessages.app.data.nextSimToggle
 import org.velamessages.app.data.normalizeAddress
 import org.velamessages.app.ui.components.extractAddressPreviewMeta
@@ -269,5 +272,95 @@ class VelaAppUnitTest {
         assertEquals(1, sent.attachments.size)
         val indexed = repo.searchIndexedBucket(IndexBucket.IMAGES, "receipt_scan")
         assertTrue(indexed.any { it.value == "receipt_scan.png" && it.byteSize == 98_304L && it.width == 800 })
+    }
+
+    @Test
+    fun canonicalPhoneMatchKeyAndHistoricalMmsBatchSyncWork() {
+        assertEquals("4155551234", canonicalPhoneMatchKey("+1 (415) 555-1234"))
+        assertEquals("4155551234", canonicalPhoneMatchKey("14155551234"))
+        assertEquals("4155551234", canonicalPhoneMatchKey("415-555-1234"))
+        assertEquals("GITHUB", canonicalPhoneMatchKey("github"))
+
+        val repo = VelaRepository(seedSampleData = false)
+        val batch = listOf(
+            HistoricalMessageInput(
+                androidMsgId = 101L,
+                androidThreadId = 7L,
+                participants = listOf("+14155551234"),
+                displayName = "Alex Rivera",
+                senderAddress = "+14155551234",
+                body = "Hey are we meeting today?",
+                direction = MessageDirection.INCOMING,
+                transport = MessageTransport.SMS,
+                sentAtMs = 1_700_000_010_000L,
+                receivedAtMs = 1_700_000_010_000L,
+                simSubscriptionId = 1,
+                simSlot = 0,
+                isRead = true
+            ),
+            HistoricalMessageInput(
+                androidMsgId = 202L,
+                androidThreadId = 7L,
+                participants = listOf("(415) 555-1234"),
+                displayName = "Alex Rivera",
+                senderAddress = "Me",
+                body = "Yes! Sending the photo now",
+                direction = MessageDirection.OUTGOING,
+                transport = MessageTransport.MMS,
+                sentAtMs = 1_700_000_020_000L,
+                receivedAtMs = 1_700_000_020_000L,
+                simSubscriptionId = 1,
+                simSlot = 0,
+                isRead = true,
+                attachments = listOf(
+                    Attachment(
+                        id = "mms_part_55",
+                        messageId = "mms_202",
+                        mimeType = "image/jpeg",
+                        fileName = "dinner.jpg",
+                        localUri = "content://mms/part/55",
+                        byteSize = 0L
+                    )
+                )
+            ),
+            HistoricalMessageInput(
+                androidMsgId = 303L,
+                androidThreadId = 9L,
+                participants = listOf("+14155551111", "+14155552222"),
+                displayName = "Family Group",
+                senderAddress = "+14155551111",
+                body = "Happy holidays everyone!",
+                direction = MessageDirection.INCOMING,
+                transport = MessageTransport.MMS,
+                sentAtMs = 1_700_000_030_000L,
+                receivedAtMs = 1_700_000_030_000L,
+                simSubscriptionId = 1,
+                simSlot = 0,
+                isRead = false
+            )
+        )
+
+        val (imported, skipped) = repo.importHistoricalBatch(batch)
+        assertEquals(3, imported)
+        assertEquals(0, skipped)
+        // 1:1 SMS + MMS merged into ONE thread; group MMS is a second thread
+        assertEquals(2, repo.conversations.value.size)
+
+        val alexConv = repo.conversations.value.first { it.displayName == "Alex Rivera" }
+        val alexMsgs = repo.messagesByConversation.value[alexConv.id].orEmpty()
+        assertEquals(2, alexMsgs.size)
+        assertEquals(MessageDirection.INCOMING, alexMsgs[0].direction)
+        assertEquals(MessageDirection.OUTGOING, alexMsgs[1].direction)
+
+        val photos = repo.searchIndexedBucket(IndexBucket.IMAGES, "dinner")
+        assertTrue(photos.any { it.value == "dinner.jpg" && it.uri == "content://mms/part/55" })
+
+        val groupConv = repo.conversations.value.first { it.isGroup }
+        assertEquals(1, groupConv.unreadCount)
+
+        // Re-importing the same batch deduplicates cleanly
+        val (reImp, reSkip) = repo.importHistoricalBatch(batch)
+        assertEquals(0, reImp)
+        assertEquals(3, reSkip)
     }
 }

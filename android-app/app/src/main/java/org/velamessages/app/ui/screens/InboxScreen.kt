@@ -184,7 +184,11 @@ fun InboxScreen(
     val roleLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
-        isDefaultSms = DefaultSmsRoleManager.isDefaultSmsApp(context)
+        val nowDefault = DefaultSmsRoleManager.isDefaultSmsApp(context)
+        isDefaultSms = nowDefault
+        if (nowDefault) {
+            TelephonySyncWorker.enqueue(context)
+        }
     }
 
     val filteredConversations = remember(allConversations, selectedCategory, selectedFolderId) {

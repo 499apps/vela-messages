@@ -505,6 +505,23 @@ data class SyncProgress(
     val statusText: String = "Idle"
 )
 
+data class HistoricalMessageInput(
+    val androidMsgId: Long,
+    val androidThreadId: Long?,
+    val participants: List<String>,
+    val displayName: String?,
+    val senderAddress: String,
+    val body: String,
+    val direction: MessageDirection,
+    val transport: MessageTransport,
+    val sentAtMs: Long,
+    val receivedAtMs: Long,
+    val simSubscriptionId: Int?,
+    val simSlot: Int?,
+    val isRead: Boolean,
+    val attachments: List<Attachment> = emptyList()
+)
+
 data class ExportResult(
     val format: ExportFormat,
     val fileName: String,
@@ -527,6 +544,22 @@ fun normalizeAddress(raw: String): String {
     val digits = trimmed.filter { it.isDigit() }
     if (digits.isEmpty()) return trimmed
     return if (startsPlus) "+$digits" else digits
+}
+
+/**
+ * Canonical key for merging phone numbers across formatting variants:
+ * `+14155551234`, `14155551234`, and `(415) 555-1234` all resolve to `4155551234`.
+ * Alphanumeric shortcodes remain uppercased without whitespace.
+ */
+fun canonicalPhoneMatchKey(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    if (trimmed.any { it.isLetter() }) {
+        return trimmed.filterNot { it.isWhitespace() }.uppercase()
+    }
+    val digits = trimmed.filter { it.isDigit() }
+    if (digits.isEmpty()) return trimmed
+    return if (digits.length == 11 && digits.startsWith("1")) digits.substring(1) else digits
 }
 
 fun buildLanPairingUri(serverUrl: String, token: String): String {

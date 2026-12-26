@@ -1,0 +1,6 @@
+Vela Messages v1.0.2
+- Imports BOTH SMS (Inbox + Sent) and MMS/RCS-mirrored threads with real photos & attachments
+- Adds Contact name resolution and +1 / 10-digit phone number merging
+- Stops historical messages from being falsely filtered by spam rules
+- Auto-triggers full sync right after setting Vela as default SMS app
+- Saves sent SMS messages to Android Telephony.Sms.Sent

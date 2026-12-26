@@ -149,22 +149,207 @@ class VelaRepository(
     // Conversations & Filtering
     // ------------------------------------------------------------------------
 
-    fun getOrCreateConversation(address: String, displayName: String? = null): Conversation {
-        val norm = normalizeAddress(address)
+    fun getOrCreateConversation(
+        address: String,
+        displayName: String? = null,
+        androidThreadId: Long? = null,
+        participants: List<String>? = null
+    ): Conversation {
+        val rawParticipants = (participants ?: listOf(address))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .ifEmpty { listOf(address.ifBlank { "Unknown" }) }
+        val isGroup = rawParticipants.size > 1
+        val targetKeys = rawParticipants.map { canonicalPhoneMatchKey(it) }.toSet()
+
         val existing = _conversations.value.firstOrNull { conv ->
-            !conv.isGroup && conv.participants.any { normalizeAddress(it) == norm }
+            if (androidThreadId != null && androidThreadId > 0L && conv.androidThreadId == androidThreadId) {
+                true
+            } else if (!isGroup && !conv.isGroup && conv.participants.any { canonicalPhoneMatchKey(it) in targetKeys }) {
+                true
+            } else if (isGroup && conv.isGroup && conv.participants.map { canonicalPhoneMatchKey(it) }.toSet() == targetKeys) {
+                true
+            } else {
+                false
+            }
         }
-        if (existing != null) return existing
+        if (existing != null) {
+            val shouldUpdateName = !displayName.isNullOrBlank() && existing.displayName.isNullOrBlank()
+            val shouldUpdateThread = androidThreadId != null && androidThreadId > 0L && existing.androidThreadId == null
+            if (shouldUpdateName || shouldUpdateThread) {
+                val updated = existing.copy(
+                    displayName = if (shouldUpdateName) displayName else existing.displayName,
+                    androidThreadId = if (shouldUpdateThread) androidThreadId else existing.androidThreadId
+                )
+                _conversations.update { list -> list.map { if (it.id == existing.id) updated else it } }
+                return updated
+            }
+            return existing
+        }
 
         val newConv = Conversation(
             id = "conv_${UUID.randomUUID().toString().take(8)}",
-            participants = listOf(address),
+            androidThreadId = androidThreadId?.takeIf { it > 0L },
+            participants = rawParticipants,
             displayName = displayName,
+            isGroup = isGroup,
             category = InboxCategory.PERSONAL,
             lastMessageAtMs = System.currentTimeMillis()
         )
         _conversations.update { listOf(newConv) + it }
         return newConv
+    }
+
+    /**
+     * Batch-imports historical SMS & MMS/RCS-mirrored messages from Android's Telephony provider.
+     * - Preserves both INCOMING and OUTGOING directions.
+     * - Never spam-quarantines historical messages already present on the device.
+     * - Merges 1:1 SMS and MMS/RCS conversations using canonical phone keys and Android thread IDs.
+     * - Rebuilds the offline entity index once at the end of the batch (avoids O(N^2) work).
+     */
+    fun importHistoricalBatch(items: List<HistoricalMessageInput>): Pair<Int, Int> {
+        if (items.isEmpty()) return 0 to 0
+
+        val convList = _conversations.value.toMutableList()
+        val msgMap = _messagesByConversation.value.mapValues { it.value.toMutableList() }.toMutableMap()
+        val newOtps = mutableListOf<OtpExtract>()
+        val newCards = mutableListOf<PassbookCard>()
+        var imported = 0
+        var skipped = 0
+
+        fun findOrCreateConv(item: HistoricalMessageInput): Conversation {
+            val parts = item.participants.map { it.trim() }.filter { it.isNotEmpty() }
+                .ifEmpty { listOf(item.senderAddress.ifBlank { "Unknown" }) }
+            val isGroup = parts.size > 1
+            val targetKeys = parts.map { canonicalPhoneMatchKey(it) }.toSet()
+
+            val idx = convList.indexOfFirst { conv ->
+                when {
+                    item.androidThreadId != null && item.androidThreadId > 0L && conv.androidThreadId == item.androidThreadId -> true
+                    !isGroup && !conv.isGroup && conv.participants.any { canonicalPhoneMatchKey(it) in targetKeys } -> true
+                    isGroup && conv.isGroup && conv.participants.map { canonicalPhoneMatchKey(it) }.toSet() == targetKeys -> true
+                    else -> false
+                }
+            }
+            if (idx >= 0) {
+                val existing = convList[idx]
+                val updated = existing.copy(
+                    displayName = existing.displayName?.takeIf { it.isNotBlank() } ?: item.displayName,
+                    androidThreadId = existing.androidThreadId ?: item.androidThreadId?.takeIf { it > 0L }
+                )
+                convList[idx] = updated
+                return updated
+            }
+            val created = Conversation(
+                id = "conv_${UUID.randomUUID().toString().take(8)}",
+                androidThreadId = item.androidThreadId?.takeIf { it > 0L },
+                participants = parts,
+                displayName = item.displayName,
+                isGroup = isGroup,
+                category = InboxCategory.PERSONAL,
+                lastMessageAtMs = item.receivedAtMs
+            )
+            convList.add(created)
+            return created
+        }
+
+        val touchedConvIds = mutableSetOf<String>()
+
+        for (item in items) {
+            val prefix = if (item.transport == MessageTransport.MMS) "mms" else "sms"
+            val dedup = if (item.androidMsgId > 0L) {
+                "$prefix:${item.androidMsgId}"
+            } else {
+                bridge.computeDedupKey(
+                    null,
+                    canonicalPhoneMatchKey(item.senderAddress),
+                    item.sentAtMs,
+                    item.direction,
+                    item.body
+                )
+            }
+            if (!_dedupKeys.add(dedup)) {
+                skipped++
+                continue
+            }
+
+            val conv = findOrCreateConv(item)
+            val msgId = "${prefix}_${item.androidMsgId}_${UUID.randomUUID().toString().take(6)}"
+            val attachments = item.attachments.map { it.copy(messageId = msgId) }
+            val msg = Message(
+                id = msgId,
+                conversationId = conv.id,
+                androidMsgId = item.androidMsgId.takeIf { it > 0L },
+                senderAddress = if (item.direction == MessageDirection.OUTGOING) "Me" else item.senderAddress,
+                recipientAddresses = if (item.direction == MessageDirection.OUTGOING) conv.participants else emptyList(),
+                body = item.body,
+                direction = item.direction,
+                status = if (item.direction == MessageDirection.OUTGOING) MessageStatus.SENT else MessageStatus.DELIVERED,
+                transport = item.transport,
+                timestamps = TimestampInfo(sentAtMs = item.sentAtMs, receivedAtMs = item.receivedAtMs),
+                simSubscriptionId = item.simSubscriptionId,
+                simSlot = item.simSlot,
+                isRead = item.isRead,
+                dedupKey = dedup,
+                attachments = attachments
+            )
+
+            msgMap.getOrPut(conv.id) { mutableListOf() }.add(msg)
+            touchedConvIds.add(conv.id)
+            imported++
+
+            if (item.direction == MessageDirection.INCOMING && item.body.isNotBlank()) {
+                bridge.extractOtp(item.senderAddress, item.body, msgId, conv.id)?.let { newOtps.add(it) }
+                bridge.extractPassbookCard(item.senderAddress, item.body, msgId, conv.id, item.sentAtMs)?.let { newCards.add(it) }
+            }
+        }
+
+        if (imported == 0) {
+            return 0 to skipped
+        }
+
+        for (convId in touchedConvIds) {
+            val msgs = msgMap[convId]?.sortedBy { it.timestamps.receivedAtMs } ?: continue
+            msgMap[convId] = msgs.toMutableList()
+            val latest = msgs.last()
+            val unread = msgs.count { !it.isRead && it.direction == MessageDirection.INCOMING }
+            val cIdx = convList.indexOfFirst { it.id == convId }
+            if (cIdx >= 0) {
+                val conv = convList[cIdx]
+                val preview = latest.body.ifBlank {
+                    when {
+                        latest.attachments.any { it.mimeType.startsWith("image/") } -> "📷 Photo"
+                        latest.attachments.isNotEmpty() -> "📎 ${latest.attachments.first().fileName ?: "Attachment"}"
+                        else -> ""
+                    }
+                }
+                val category = if (conv.categoryManualOverride || conv.isGroup) {
+                    conv.category
+                } else {
+                    val sampleIncoming = msgs.lastOrNull { it.direction == MessageDirection.INCOMING }
+                    if (sampleIncoming != null) {
+                        bridge.classifyCategory(sampleIncoming.senderAddress, sampleIncoming.body)
+                    } else conv.category
+                }
+                convList[cIdx] = conv.copy(
+                    category = category,
+                    unreadCount = unread,
+                    lastMessageId = latest.id,
+                    lastMessagePreview = preview,
+                    lastMessageAtMs = latest.timestamps.receivedAtMs,
+                    lastSimSlot = latest.simSlot ?: conv.lastSimSlot,
+                    lastTransport = latest.transport,
+                    deletedAtMs = null
+                )
+            }
+        }
+
+        _conversations.value = convList
+        _messagesByConversation.value = msgMap.mapValues { it.value.toList() }
+        if (newOtps.isNotEmpty()) _otps.update { (newOtps + it).distinctBy { o -> o.messageId } }
+        if (newCards.isNotEmpty()) _passbookCards.update { (newCards + it).distinctBy { c -> c.messageId } }
+        rebuildEntityIndex()
+        return imported to skipped
     }
 
     fun filterConversations(

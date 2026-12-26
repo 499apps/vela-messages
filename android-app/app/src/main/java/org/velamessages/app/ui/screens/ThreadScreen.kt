@@ -2,10 +2,12 @@ package org.velamessages.app.ui.screens
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.provider.Telephony
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -107,6 +109,7 @@ import org.velamessages.app.data.ThreadCustomization
 import org.velamessages.app.data.VelaRepository
 import org.velamessages.app.data.nextSimToggle
 import org.velamessages.app.platform.background.UndoSendController
+import org.velamessages.app.platform.telephony.DefaultSmsRoleManager
 import org.velamessages.app.platform.telephony.SmsMmsSender
 import org.velamessages.app.ui.components.TransportBadge
 import org.velamessages.app.ui.components.formatExactDateTime
@@ -398,6 +401,20 @@ fun ThreadScreen(
                                         body = text,
                                         subscriptionId = selectedSim?.subscriptionId
                                     )
+                                    if (dispatched && DefaultSmsRoleManager.isDefaultSmsApp(context)) {
+                                        runCatching {
+                                            val nowMs = System.currentTimeMillis()
+                                            val values = ContentValues().apply {
+                                                put(Telephony.Sms.ADDRESS, destination)
+                                                put(Telephony.Sms.BODY, text)
+                                                put(Telephony.Sms.DATE, nowMs)
+                                                put(Telephony.Sms.DATE_SENT, nowMs)
+                                                put(Telephony.Sms.READ, 1)
+                                                selectedSim?.subscriptionId?.let { put(Telephony.Sms.SUBSCRIPTION_ID, it) }
+                                            }
+                                            context.contentResolver.insert(Telephony.Sms.Sent.CONTENT_URI, values)
+                                        }
+                                    }
                                     if (!dispatched) {
                                         // Update optimistically for offline preview/testing when no SIM radio is active
                                         repository.updateMessageStatus(msg.id, MessageStatus.SENT)
