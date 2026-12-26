@@ -1,0 +1,5 @@
+What's new in Vela Messages v1.1.4:
+• Built-in miniaturized inline video player inside horizontal carousels (tap to play/pause, mute/unmute, live progress bar, auto-pause when scrolled away).
+• Full-screen in-app video player with scrub bar, -10s/+10s, mute & 1x/1.5x/2x speed controls — no external app prompts!
+• Upgraded full-screen image viewer with 90° rotate & reset zoom.
+• System Back now cleanly exits Inbox rotary galleries back to Chats.

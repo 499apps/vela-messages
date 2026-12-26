@@ -32,6 +32,7 @@ import org.velamessages.app.data.VelaRepository
 import org.velamessages.app.platform.background.UndoSendController
 import org.velamessages.app.ui.components.AudioWaveformBubbleCard
 import org.velamessages.app.ui.components.EntityMediaCarouselRow
+import org.velamessages.app.ui.components.EntityQuickPreviewModal
 import org.velamessages.app.ui.components.MediaCarouselRow
 import org.velamessages.app.ui.screens.InboxScreen
 import org.velamessages.app.ui.screens.LanSyncScreen
@@ -149,7 +150,7 @@ class VelaComposeUiTest {
 
         composeRule.onNodeWithTag("inbox_gallery_item_0").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Full Screen Zoom").assertIsDisplayed()
+        composeRule.onNodeWithText("Full Screen Viewer").assertIsDisplayed()
         composeRule.onNodeWithText("Copy File Name").assertIsDisplayed()
     }
 
@@ -520,6 +521,98 @@ class VelaComposeUiTest {
         composeRule.onNodeWithText("Delete Permanently").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Quarantine is clean", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun inlineVideoPlayerCard_playsMutesAndOpensFullscreenInHorizontalCarousel() {
+        val repo = testRepo(seed = false)
+        val now = System.currentTimeMillis()
+        val videos = listOf(
+            IndexedEntity("v1", "m1", "c1", "David", IndexBucket.VIDEOS, "clip_1.mp4", "Video", "", now, uri = "content://media/vela/clip_1.mp4", mimeType = "video/mp4", byteSize = 1_200_000L),
+            IndexedEntity("v2", "m2", "c1", "David", IndexBucket.VIDEOS, "clip_2.mp4", "Video", "", now - 5_000L, uri = "content://media/vela/clip_2.mp4", mimeType = "video/mp4", byteSize = 2_400_000L)
+        )
+        var openedEntity: IndexedEntity? = null
+
+        composeRule.setContent {
+            VelaTheme(settings = repo.settings.value) {
+                EntityMediaCarouselRow(
+                    entities = videos,
+                    onEntityClick = { openedEntity = it },
+                    carouselTestTag = "video_carousel",
+                    itemTagPrefix = "video_item"
+                )
+            }
+        }
+
+        val b0 = composeRule.onNodeWithTag("video_item_0").getUnclippedBoundsInRoot()
+        val b1 = composeRule.onNodeWithTag("video_item_1").getUnclippedBoundsInRoot()
+        assertTrue("Video carousel must lay out horizontally: b1.left (${b1.left}) >= b0.right (${b0.right})", b1.left >= b0.right)
+        assertTrue("Video carousel cards must share top Y", abs(b0.top.value - b1.top.value) < 4f)
+
+        // Focused video card starts auto-playing muted with inline controls
+        composeRule.onAllNodes(androidx.compose.ui.test.hasTestTag("video_play_pause_button"))[0].assertIsDisplayed()
+        composeRule.onAllNodes(androidx.compose.ui.test.hasTestTag("video_mute_button"))[0].assertIsDisplayed()
+        composeRule.onAllNodes(androidx.compose.ui.test.hasTestTag("video_fullscreen_button"))[0].assertIsDisplayed()
+
+        // Verify clicking controls on the first visible card
+        val muteBtn = composeRule.onAllNodes(androidx.compose.ui.test.hasTestTag("video_mute_button"))[0]
+        muteBtn.performClick()
+        composeRule.waitForIdle()
+        composeRule.onAllNodes(androidx.compose.ui.test.hasContentDescription("Mute video"))[0].assertIsDisplayed()
+
+        val playPauseBtn = composeRule.onAllNodes(androidx.compose.ui.test.hasTestTag("video_play_pause_button"))[0]
+        playPauseBtn.performClick()
+        composeRule.waitForIdle()
+        composeRule.onAllNodes(androidx.compose.ui.test.hasContentDescription("Play video"))[0].assertIsDisplayed()
+
+        val fsBtn = composeRule.onAllNodes(androidx.compose.ui.test.hasTestTag("video_fullscreen_button"))[0]
+        fsBtn.performClick()
+        composeRule.waitForIdle()
+        assertEquals("v1", openedEntity?.id)
+    }
+
+    @Test
+    fun entityQuickPreviewModal_usesInAppImageAndVideoPlayersWithoutExternalApp() {
+        val repo = testRepo(seed = false)
+        val now = System.currentTimeMillis()
+        var externalCalled = false
+        val videoEntity = IndexedEntity("v99", "m99", "c1", "Maya", IndexBucket.VIDEOS, "ramen.mp4", "Video", "Dinner clip", now, uri = "content://mms/part/99", mimeType = "video/mp4")
+        val imageEntity = IndexedEntity("i100", "m100", "c1", "Maya", IndexBucket.IMAGES, "ramen.jpg", "Photo", "Table shot", now, uri = "content://mms/part/100", mimeType = "image/jpeg")
+        val activeEntity = androidx.compose.runtime.mutableStateOf<IndexedEntity?>(videoEntity)
+
+        composeRule.setContent {
+            VelaTheme(settings = repo.settings.value) {
+                EntityQuickPreviewModal(
+                    entity = activeEntity.value,
+                    onDismiss = { activeEntity.value = null },
+                    onCopy = {},
+                    onOpenInChat = {},
+                    onExternalAction = { externalCalled = true }
+                )
+            }
+        }
+
+        // Video modal must use in-app player, never "Open External App"
+        assertTrue(composeRule.onAllNodesWithText("Open External App").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithText("Full Screen Player").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("fullscreen_video_player").assertIsDisplayed()
+        composeRule.onNodeWithTag("fullscreen_video_speed_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("1.5×").assertIsDisplayed()
+        composeRule.onNodeWithTag("fullscreen_video_speed_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("2×").assertIsDisplayed()
+        assertEquals(false, externalCalled)
+
+        // Switch to image modal — must use in-app zoom & rotate viewer, never "Open External App"
+        composeRule.runOnUiThread { activeEntity.value = imageEntity }
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("Open External App").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithText("Full Screen Viewer").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("fullscreen_image_rotate_button").assertIsDisplayed()
+        assertEquals(false, externalCalled)
     }
 
     @Test

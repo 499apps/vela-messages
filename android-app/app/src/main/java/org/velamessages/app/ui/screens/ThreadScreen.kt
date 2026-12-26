@@ -924,7 +924,7 @@ fun ThreadScreen(
                                             ) {
                                                 Text("Quick Preview", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                             }
-                                            if (isRealLocalUri(focusedEntity.uri)) {
+                                            if (focusedEntity.bucket == IndexBucket.FILES && isRealLocalUri(focusedEntity.uri)) {
                                                 OutlinedButton(
                                                     onClick = { launchExternalEntityAction(focusedEntity) },
                                                     modifier = Modifier.fillMaxWidth()
@@ -932,7 +932,7 @@ fun ThreadScreen(
                                                     Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(16.dp))
                                                     Spacer(Modifier.width(8.dp))
                                                     Text(
-                                                        text = if (focusedEntity.bucket == IndexBucket.VIDEOS) "Play Video" else "Open External App",
+                                                        text = "Open External App",
                                                         maxLines = 1,
                                                         softWrap = false,
                                                         overflow = TextOverflow.Ellipsis
@@ -1028,7 +1028,7 @@ fun ThreadScreen(
                                         Text("Quick Preview", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                     }
                                     if (entity.bucket in setOf(IndexBucket.ADDRESSES, IndexBucket.LINKS, IndexBucket.EMAILS, IndexBucket.PHONES) ||
-                                        isRealLocalUri(entity.uri)
+                                        (entity.bucket == IndexBucket.FILES && isRealLocalUri(entity.uri))
                                     ) {
                                         OutlinedButton(
                                             onClick = { launchExternalEntityAction(entity) },
@@ -1042,7 +1042,6 @@ fun ThreadScreen(
                                                     IndexBucket.LINKS -> "Open Link"
                                                     IndexBucket.EMAILS -> "Compose Email"
                                                     IndexBucket.PHONES -> "Call Number"
-                                                    IndexBucket.VIDEOS -> "Play Video"
                                                     else -> "Open External App"
                                                 },
                                                 maxLines = 1,

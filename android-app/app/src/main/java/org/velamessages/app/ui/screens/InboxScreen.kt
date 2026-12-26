@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -331,6 +332,26 @@ fun InboxScreen(
     val unreadThreadsCount = remember(allConversations) {
         allConversations.count {
             it.deletedAtMs == null && !it.isArchived && it.category != InboxCategory.SPAM && it.unreadCount > 0
+        }
+    }
+
+    BackHandler(
+        enabled = previewTargetEntity != null ||
+            rotaryOpen ||
+            searchExpanded ||
+            activeBucket != IndexBucket.CHATS
+    ) {
+        when {
+            previewTargetEntity != null -> previewTargetEntity = null
+            rotaryOpen -> rotaryOpen = false
+            searchExpanded -> {
+                searchExpanded = false
+                searchText = ""
+            }
+            activeBucket != IndexBucket.CHATS -> {
+                activeBucket = IndexBucket.CHATS
+                bucketSearchText = ""
+            }
         }
     }
 

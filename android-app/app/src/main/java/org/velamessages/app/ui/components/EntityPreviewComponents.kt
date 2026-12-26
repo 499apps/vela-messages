@@ -4,10 +4,14 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
+import android.view.Surface as AndroidSurface
+import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -47,10 +51,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.RotateRight
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LocationOn
@@ -58,6 +67,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
@@ -66,6 +76,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -74,6 +86,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -106,6 +119,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -488,14 +502,16 @@ fun EntityPreviewBanner(
             onClick = onQuickPreview,
             modifier = modifier
         )
-        IndexBucket.VIDEOS -> VideoPreviewBanner(
+        IndexBucket.VIDEOS -> InlineVideoPlayerCard(
             fileName = entity.value,
             uri = entity.uri,
             byteSize = if (compactTile) null else entity.byteSize,
             durationMs = null,
             heightDp = 168.dp,
             showPreviewPill = !compactTile,
-            onClick = onQuickPreview,
+            onOpenFullscreen = onQuickPreview,
+            autoPlay = false,
+            initialMuted = true,
             modifier = modifier
         )
         IndexBucket.FILES -> FilePreviewBanner(
@@ -1750,28 +1766,260 @@ private fun FolderPreviewBanner(
 }
 
 // ============================================================================
-// 1b. Video Preview Banner (real MediaMetadataRetriever frame OR cinema mock)
+// 1b. In-App Miniaturized Inline Video Player (TextureView + MediaPlayer)
 // ============================================================================
 
+private fun computeVideoMatrix(
+    viewWidth: Int,
+    viewHeight: Int,
+    videoWidth: Int,
+    videoHeight: Int,
+    centerCrop: Boolean
+): Matrix {
+    val matrix = Matrix()
+    if (viewWidth <= 0 || viewHeight <= 0 || videoWidth <= 0 || videoHeight <= 0) return matrix
+    val sx = viewWidth.toFloat() / videoWidth.toFloat()
+    val sy = viewHeight.toFloat() / videoHeight.toFloat()
+    val scale = if (centerCrop) maxOf(sx, sy) else minOf(sx, sy)
+    val dx = (viewWidth - videoWidth * scale) / 2f
+    val dy = (viewHeight - videoHeight * scale) / 2f
+    matrix.setScale(scale, scale)
+    matrix.postTranslate(dx, dy)
+    return matrix
+}
+
 @Composable
-private fun VideoPreviewBanner(
+private fun VideoTextureSurface(
+    uri: String,
+    isPlaying: Boolean,
+    isMuted: Boolean,
+    playbackSpeed: Float = 1f,
+    centerCrop: Boolean = true,
+    seekRequestMs: Long? = null,
+    onSeekConsumed: (() -> Unit)? = null,
+    onDurationReady: (Long) -> Unit = {},
+    onPositionUpdate: (Long) -> Unit = {},
+    onFirstFrameReady: () -> Unit = {},
+    onError: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val playerRef = remember(uri) { mutableStateOf<MediaPlayer?>(null) }
+    val surfaceRef = remember(uri) { mutableStateOf<AndroidSurface?>(null) }
+    val latestIsPlaying = remember { mutableStateOf(isPlaying) }.apply { value = isPlaying }
+    val latestIsMuted = remember { mutableStateOf(isMuted) }.apply { value = isMuted }
+    val latestSpeed = remember { mutableFloatStateOf(playbackSpeed) }.apply { floatValue = playbackSpeed }
+    val latestCenterCrop = remember { mutableStateOf(centerCrop) }.apply { value = centerCrop }
+
+    DisposableEffect(uri) {
+        onDispose {
+            runCatching {
+                playerRef.value?.let { mp ->
+                    if (mp.isPlaying) mp.stop()
+                    mp.release()
+                }
+            }
+            playerRef.value = null
+            runCatching { surfaceRef.value?.release() }
+            surfaceRef.value = null
+        }
+    }
+
+    LaunchedEffect(isPlaying, playerRef.value) {
+        val mp = playerRef.value ?: return@LaunchedEffect
+        runCatching {
+            if (isPlaying && !mp.isPlaying) {
+                mp.playbackParams = mp.playbackParams.setSpeed(latestSpeed.floatValue)
+                mp.start()
+            } else if (!isPlaying && mp.isPlaying) {
+                mp.pause()
+            }
+        }
+    }
+
+    LaunchedEffect(isMuted, playerRef.value) {
+        val mp = playerRef.value ?: return@LaunchedEffect
+        val vol = if (isMuted) 0f else 1f
+        runCatching { mp.setVolume(vol, vol) }
+    }
+
+    LaunchedEffect(playbackSpeed, isPlaying, playerRef.value) {
+        val mp = playerRef.value ?: return@LaunchedEffect
+        runCatching {
+            if (isPlaying) {
+                mp.playbackParams = mp.playbackParams.setSpeed(playbackSpeed)
+            }
+        }
+    }
+
+    LaunchedEffect(seekRequestMs, playerRef.value) {
+        val target = seekRequestMs ?: return@LaunchedEffect
+        val mp = playerRef.value
+        if (mp != null) {
+            runCatching { mp.seekTo(target.toInt().coerceIn(0, mp.duration.coerceAtLeast(0))) }
+            onSeekConsumed?.invoke()
+        }
+    }
+
+    LaunchedEffect(isPlaying, playerRef.value) {
+        val mp = playerRef.value ?: return@LaunchedEffect
+        while (isPlaying) {
+            runCatching {
+                if (mp.isPlaying) onPositionUpdate(mp.currentPosition.toLong().coerceAtLeast(0L))
+            }
+            delay(100L)
+        }
+    }
+
+    AndroidView(
+        factory = { ctx ->
+            TextureView(ctx).apply {
+                isOpaque = false
+                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                        runCatching {
+                            val androidSurface = AndroidSurface(st)
+                            surfaceRef.value = androidSurface
+                            val mp = MediaPlayer().apply {
+                                setDataSource(ctx, Uri.parse(uri))
+                                setSurface(androidSurface)
+                                isLooping = true
+                                val vol = if (latestIsMuted.value) 0f else 1f
+                                setVolume(vol, vol)
+                                setOnPreparedListener { readyMp ->
+                                    onDurationReady(readyMp.duration.toLong().coerceAtLeast(1_000L))
+                                    setTransform(
+                                        computeVideoMatrix(
+                                            width,
+                                            height,
+                                            readyMp.videoWidth,
+                                            readyMp.videoHeight,
+                                            latestCenterCrop.value
+                                        )
+                                    )
+                                    if (latestIsPlaying.value) {
+                                        runCatching {
+                                            readyMp.playbackParams = readyMp.playbackParams.setSpeed(latestSpeed.floatValue)
+                                            readyMp.start()
+                                        }
+                                    }
+                                }
+                                setOnInfoListener { _, what, _ ->
+                                    if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                                        onFirstFrameReady()
+                                    }
+                                    false
+                                }
+                                setOnErrorListener { _, _, _ ->
+                                    onError()
+                                    true
+                                }
+                                prepareAsync()
+                            }
+                            playerRef.value = mp
+                        }.onFailure {
+                            onError()
+                        }
+                    }
+
+                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                        val mp = playerRef.value ?: return
+                        runCatching {
+                            setTransform(
+                                computeVideoMatrix(
+                                    width,
+                                    height,
+                                    mp.videoWidth,
+                                    mp.videoHeight,
+                                    latestCenterCrop.value
+                                )
+                            )
+                        }
+                    }
+
+                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                        runCatching {
+                            playerRef.value?.let { mp ->
+                                if (mp.isPlaying) mp.stop()
+                                mp.release()
+                            }
+                        }
+                        playerRef.value = null
+                        runCatching { surfaceRef.value?.release() }
+                        surfaceRef.value = null
+                        return true
+                    }
+
+                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                        onFirstFrameReady()
+                    }
+                }
+            }
+        },
+        modifier = modifier
+    )
+}
+
+@Composable
+fun InlineVideoPlayerCard(
     fileName: String,
     uri: String?,
     byteSize: Long?,
     durationMs: Long?,
     heightDp: Dp,
     showPreviewPill: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    onOpenFullscreen: () -> Unit,
+    modifier: Modifier = Modifier,
+    autoPlay: Boolean = false,
+    initialMuted: Boolean = true,
+    isFocused: Boolean = true
 ) {
     val thumb = rememberLocalVideoThumbnail(uri, maxDimensionPx = if (heightDp > 220.dp) 1080 else 720)
-    val metaText = remember(durationMs, byteSize) {
-        buildList {
-            val dur = formatDurationMs(durationMs)
-            if (dur.isNotEmpty()) add(dur)
-            val sz = formatByteSize(byteSize)
-            if (sz.isNotEmpty()) add(sz)
-        }.joinToString(" · ")
+    val isReal = remember(uri) { isRealLocalUri(uri) }
+    var totalDurationMs by remember(uri, durationMs) {
+        mutableLongStateOf((durationMs ?: 12_000L).coerceAtLeast(1_000L))
+    }
+    var positionMs by remember(uri) { mutableLongStateOf(0L) }
+    var isPlaying by remember(uri) { mutableStateOf(autoPlay && isFocused) }
+    var userPaused by remember(uri) { mutableStateOf(false) }
+    var isMuted by remember(uri) { mutableStateOf(initialMuted) }
+    var hasEverPlayed by remember(uri) { mutableStateOf(autoPlay && isFocused) }
+    var hasRealFrame by remember(uri) { mutableStateOf(false) }
+    var mediaError by remember(uri) { mutableStateOf(false) }
+
+    LaunchedEffect(isFocused, autoPlay) {
+        if (!isFocused) {
+            isPlaying = false
+        } else if (autoPlay && !userPaused) {
+            isPlaying = true
+            hasEverPlayed = true
+        }
+    }
+
+    // Simulated smooth playback timer for demo/offline URIs or if MediaPlayer reports an error
+    LaunchedEffect(isPlaying, isReal, mediaError, totalDurationMs) {
+        if (isPlaying && (!isReal || mediaError)) {
+            while (isPlaying) {
+                delay(100L)
+                val next = positionMs + 100L
+                positionMs = if (next >= totalDurationMs) 0L else next
+            }
+        }
+    }
+
+    val progress = (positionMs.toFloat() / totalDurationMs.toFloat()).coerceIn(0f, 1f)
+    val timeText = remember(positionMs, totalDurationMs, isPlaying, hasEverPlayed, byteSize) {
+        if (hasEverPlayed || isPlaying) {
+            val cur = formatDurationMs(positionMs).ifEmpty { "0:00" }
+            val tot = formatDurationMs(totalDurationMs).ifEmpty { "0:12" }
+            "$cur / $tot"
+        } else {
+            buildList {
+                val dur = formatDurationMs(durationMs ?: totalDurationMs)
+                if (dur.isNotEmpty()) add(dur)
+                val sz = formatByteSize(byteSize)
+                if (sz.isNotEmpty()) add(sz)
+            }.joinToString(" · ")
+        }
     }
 
     Box(
@@ -1780,79 +2028,85 @@ private fun VideoPreviewBanner(
             .height(heightDp)
             .clip(RoundedCornerShape(14.dp))
             .background(Color(0xFF0A1422))
-            .clickable(onClick = onClick)
+            .clickable {
+                val next = !isPlaying
+                isPlaying = next
+                userPaused = !next
+                if (next) hasEverPlayed = true
+            }
     ) {
-        if (thumb != null) {
-            Image(
-                bitmap = thumb,
-                contentDescription = fileName,
-                contentScale = ContentScale.Crop,
+        // Base thumbnail or cinema artwork underneath TextureView (prevents black flash)
+        if (!hasRealFrame) {
+            if (thumb != null) {
+                Image(
+                    bitmap = thumb,
+                    contentDescription = fileName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
+                    drawRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(Color(0xFF0F172A), Color(0xFF083344), Color(0xFF1E1B4B))
+                        )
+                    )
+                    val barCol = Color.White.copy(alpha = 0.08f)
+                    val sprocketW = 14.dp.toPx()
+                    val sprocketH = 8.dp.toPx()
+                    val gap = 24.dp.toPx()
+                    var x = 10.dp.toPx()
+                    while (x < w - 10.dp.toPx()) {
+                        drawRoundRect(
+                            color = barCol,
+                            topLeft = Offset(x, 8.dp.toPx()),
+                            size = Size(sprocketW, sprocketH),
+                            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                        )
+                        drawRoundRect(
+                            color = barCol,
+                            topLeft = Offset(x, h - 16.dp.toPx()),
+                            size = Size(sprocketW, sprocketH),
+                            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                        )
+                        x += gap
+                    }
+                    // Animated subtle shimmer while playing demo video
+                    val pulseShift = if (isPlaying) (progress - 0.5f) * w * 0.6f else 0f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0xFF06B6D4).copy(alpha = if (isPlaying) 0.36f else 0.24f), Color.Transparent),
+                            center = Offset(w * 0.5f + pulseShift, h * 0.5f),
+                            radius = minOf(w, h) * 0.72f
+                        ),
+                        radius = minOf(w, h) * 0.72f
+                    )
+                }
+            }
+        }
+
+        // Real hardware TextureView inline player (only allocated when URI is real & active)
+        if (isReal && !uri.isNullOrBlank() && !mediaError && (hasEverPlayed || isPlaying)) {
+            VideoTextureSurface(
+                uri = uri,
+                isPlaying = isPlaying,
+                isMuted = isMuted,
+                centerCrop = true,
+                onDurationReady = { totalDurationMs = it },
+                onPositionUpdate = { positionMs = it },
+                onFirstFrameReady = { hasRealFrame = true },
+                onError = { mediaError = true },
                 modifier = Modifier.fillMaxSize()
             )
-        } else {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                drawRect(
-                    brush = Brush.linearGradient(
-                        colors = listOf(Color(0xFF0F172A), Color(0xFF083344), Color(0xFF1E1B4B))
-                    )
-                )
-                // Filmstrip sprocket bars top & bottom
-                val barCol = Color.White.copy(alpha = 0.08f)
-                val sprocketW = 14.dp.toPx()
-                val sprocketH = 8.dp.toPx()
-                val gap = 24.dp.toPx()
-                var x = 10.dp.toPx()
-                while (x < w - 10.dp.toPx()) {
-                    drawRoundRect(
-                        color = barCol,
-                        topLeft = Offset(x, 8.dp.toPx()),
-                        size = Size(sprocketW, sprocketH),
-                        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
-                    )
-                    drawRoundRect(
-                        color = barCol,
-                        topLeft = Offset(x, h - 16.dp.toPx()),
-                        size = Size(sprocketW, sprocketH),
-                        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
-                    )
-                    x += gap
-                }
-                // Subtle cyan diagonal sheen
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0xFF06B6D4).copy(alpha = 0.25f), Color.Transparent),
-                        center = Offset(w * 0.5f, h * 0.5f),
-                        radius = minOf(w, h) * 0.72f
-                    ),
-                    radius = minOf(w, h) * 0.72f
-                )
-            }
         }
 
-        // Centered Play badge
-        Surface(
-            shape = CircleShape,
-            color = Color.Black.copy(alpha = 0.62f),
-            border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.85f)),
-            modifier = Modifier
-                .size(48.dp)
-                .align(Alignment.Center)
-        ) {
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = "Play video",
-                    tint = Color.White,
-                    modifier = Modifier.size(28.dp)
-                )
-            }
-        }
-
-        if (showPreviewPill) {
+        // Top-left status pill
+        if (showPreviewPill || isPlaying) {
             Surface(
-                color = Color(0xFF06B6D4).copy(alpha = 0.85f),
+                color = if (isPlaying) Color(0xFF0284C7).copy(alpha = 0.88f)
+                else Color(0xFF06B6D4).copy(alpha = 0.85f),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -1864,13 +2118,13 @@ private fun VideoPreviewBanner(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Videocam,
+                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.Videocam,
                         contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(12.dp)
                     )
                     Text(
-                        text = formatDurationMs(durationMs).ifEmpty { "VIDEO" },
+                        text = if (isPlaying) "PLAYING" else formatDurationMs(durationMs).ifEmpty { "VIDEO" },
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
@@ -1881,41 +2135,122 @@ private fun VideoPreviewBanner(
             }
         }
 
+        // Center Play/Pause button (subtle translucent while playing, crisp when paused)
         Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(46.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = if (isPlaying) 0.34f else 0.64f))
+                .testTag("video_play_pause_button")
+                .semantics {
+                    contentDescription = if (isPlaying) "Pause video" else "Play video"
+                }
+                .clickable(role = Role.Button) {
+                    val next = !isPlaying
+                    isPlaying = next
+                    userPaused = !next
+                    if (next) hasEverPlayed = true
+                }
+        ) {
+            Icon(
+                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = if (isPlaying) 0.85f else 1f),
+                modifier = Modifier.size(26.dp)
+            )
+        }
+
+        // Compact bottom metadata + inline Mute/Unmute + Expand Full-Screen controls + slim progress bar
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomStart)
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f))
                     )
                 )
-                .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.SpaceBetween
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = fileName,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                if (metaText.isNotEmpty()) {
-                    Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = metaText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.85f),
+                        text = fileName,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
                         maxLines = 1,
-                        softWrap = false
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (timeText.isNotEmpty()) {
+                        Text(
+                            text = timeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.82f),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.56f))
+                        .testTag("video_mute_button")
+                        .semantics {
+                            contentDescription = if (isMuted) "Unmute video" else "Mute video"
+                        }
+                        .clickable(role = Role.Button) { isMuted = !isMuted }
+                ) {
+                    Icon(
+                        imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.56f))
+                        .testTag("video_fullscreen_button")
+                        .semantics {
+                            contentDescription = "Open full-screen video player"
+                        }
+                        .clickable(role = Role.Button) { onOpenFullscreen() }
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Fullscreen,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            // Slim 3dp live playback progress track across bottom edge
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .background(Color.White.copy(alpha = 0.20f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress)
+                        .height(3.dp)
+                        .background(Color(0xFF38BDF8))
+                )
             }
         }
     }
@@ -2079,14 +2414,17 @@ fun MediaCarouselRow(
                         onClick = { onAttachmentClick(att) },
                         modifier = Modifier.fillMaxSize()
                     )
-                    isVid -> VideoPreviewBanner(
+                    isVid -> InlineVideoPlayerCard(
                         fileName = fileName,
                         uri = att.localUri,
                         byteSize = att.byteSize,
                         durationMs = att.durationMs,
                         heightDp = 176.dp,
                         showPreviewPill = false,
-                        onClick = { onAttachmentClick(att) },
+                        autoPlay = false,
+                        initialMuted = true,
+                        isFocused = (idx == rowState.firstVisibleItemIndex),
+                        onOpenFullscreen = { onAttachmentClick(att) },
                         modifier = Modifier.fillMaxSize()
                     )
                     isAud -> AudioWaveformBubbleCard(
@@ -2159,14 +2497,17 @@ fun EntityMediaCarouselRow(
                         onClick = { onEntityClick(ent) },
                         modifier = Modifier.fillMaxSize()
                     )
-                    IndexBucket.VIDEOS -> VideoPreviewBanner(
+                    IndexBucket.VIDEOS -> InlineVideoPlayerCard(
                         fileName = ent.value,
                         uri = ent.uri,
                         byteSize = ent.byteSize,
                         durationMs = null,
                         heightDp = cardHeightDp,
                         showPreviewPill = true,
-                        onClick = { onEntityClick(ent) },
+                        autoPlay = true,
+                        initialMuted = true,
+                        isFocused = true,
+                        onOpenFullscreen = { onEntityClick(ent) },
                         modifier = Modifier.fillMaxSize()
                     )
                     else -> CarouselFileCard(
@@ -2213,14 +2554,17 @@ fun EntityMediaCarouselRow(
                         onClick = { onEntityClick(ent) },
                         modifier = Modifier.fillMaxSize()
                     )
-                    IndexBucket.VIDEOS -> VideoPreviewBanner(
+                    IndexBucket.VIDEOS -> InlineVideoPlayerCard(
                         fileName = ent.value,
                         uri = ent.uri,
                         byteSize = ent.byteSize,
                         durationMs = null,
                         heightDp = cardHeightDp,
                         showPreviewPill = false,
-                        onClick = { onEntityClick(ent) },
+                        autoPlay = true,
+                        initialMuted = true,
+                        isFocused = (idx == rowState.firstVisibleItemIndex),
+                        onOpenFullscreen = { onEntityClick(ent) },
                         modifier = Modifier.fillMaxSize()
                     )
                     else -> CarouselFileCard(
@@ -2464,14 +2808,16 @@ fun AttachmentBubblePreview(
             modifier = modifier
         )
     } else if (isVideo) {
-        VideoPreviewBanner(
+        InlineVideoPlayerCard(
             fileName = fileName,
             uri = attachment.localUri,
             byteSize = attachment.byteSize,
             durationMs = attachment.durationMs,
-            heightDp = 156.dp,
+            heightDp = 176.dp,
             showPreviewPill = true,
-            onClick = onClick,
+            autoPlay = false,
+            initialMuted = true,
+            onOpenFullscreen = onClick,
             modifier = modifier
         )
     } else if (isAudio) {
@@ -2549,13 +2895,18 @@ fun EntityQuickPreviewModal(
     onExternalAction: (IndexedEntity) -> Unit
 ) {
     var fullScreenZoomOpen by remember(entity?.id) { mutableStateOf(false) }
+    var fullScreenVideoOpen by remember(entity?.id) { mutableStateOf(false) }
 
-    BackHandler(enabled = entity != null || fullScreenZoomOpen) {
-        if (fullScreenZoomOpen) fullScreenZoomOpen = false else onDismiss()
+    BackHandler(enabled = entity != null || fullScreenZoomOpen || fullScreenVideoOpen) {
+        when {
+            fullScreenVideoOpen -> fullScreenVideoOpen = false
+            fullScreenZoomOpen -> fullScreenZoomOpen = false
+            else -> onDismiss()
+        }
     }
 
     AnimatedVisibility(
-        visible = entity != null && !fullScreenZoomOpen,
+        visible = entity != null && !fullScreenZoomOpen && !fullScreenVideoOpen,
         enter = fadeIn(),
         exit = fadeOut(),
         modifier = Modifier.fillMaxSize()
@@ -2574,7 +2925,7 @@ fun EntityQuickPreviewModal(
     }
 
     AnimatedVisibility(
-        visible = entity != null && !fullScreenZoomOpen,
+        visible = entity != null && !fullScreenZoomOpen && !fullScreenVideoOpen,
         enter = fadeIn() + scaleIn(initialScale = 0.92f),
         exit = fadeOut() + scaleOut(targetScale = 0.92f),
         modifier = Modifier.fillMaxSize()
@@ -2665,14 +3016,16 @@ fun EntityQuickPreviewModal(
                                     showPreviewPill = true,
                                     onClick = { fullScreenZoomOpen = true }
                                 )
-                                IndexBucket.VIDEOS -> VideoPreviewBanner(
+                                IndexBucket.VIDEOS -> InlineVideoPlayerCard(
                                     fileName = entity.value,
                                     uri = entity.uri,
                                     byteSize = entity.byteSize,
                                     durationMs = null,
-                                    heightDp = 220.dp,
+                                    heightDp = 224.dp,
                                     showPreviewPill = true,
-                                    onClick = { if (isRealLocalUri(entity.uri)) onExternalAction(entity) }
+                                    autoPlay = true,
+                                    initialMuted = false,
+                                    onOpenFullscreen = { fullScreenVideoOpen = true }
                                 )
                                 IndexBucket.FILES -> FilePreviewBanner(
                                     fileName = entity.value,
@@ -2721,7 +3074,13 @@ fun EntityQuickPreviewModal(
 
                             if (entity.bucket == IndexBucket.IMAGES) {
                                 Text(
-                                    text = "Tap photo to zoom full screen",
+                                    text = "Tap photo to zoom & rotate full screen",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            } else if (entity.bucket == IndexBucket.VIDEOS) {
+                                Text(
+                                    text = "Tap video to play/pause · Tap expand for full-screen controls",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -2775,7 +3134,7 @@ fun EntityQuickPreviewModal(
                                     Button(onClick = { fullScreenZoomOpen = true }, modifier = Modifier.fillMaxWidth()) {
                                         Icon(Icons.Default.Visibility, null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(8.dp))
-                                        Text("Full Screen Zoom", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                        Text("Full Screen Viewer", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
                                 IndexBucket.ADDRESSES -> {
@@ -2807,12 +3166,10 @@ fun EntityQuickPreviewModal(
                                     }
                                 }
                                 IndexBucket.VIDEOS -> {
-                                    if (isRealLocalUri(entity.uri)) {
-                                        Button(onClick = { onExternalAction(entity) }, modifier = Modifier.fillMaxWidth()) {
-                                            Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(8.dp))
-                                            Text("Play Video", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                                        }
+                                    Button(onClick = { fullScreenVideoOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                                        Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Full Screen Player", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
                                 IndexBucket.FILES -> {
@@ -2868,6 +3225,7 @@ fun EntityQuickPreviewModal(
     ) {
         if (entity != null) {
             var scale by remember { mutableFloatStateOf(1f) }
+            var rotationDeg by remember { mutableFloatStateOf(0f) }
             var offsetX by remember { mutableFloatStateOf(0f) }
             var offsetY by remember { mutableFloatStateOf(0f) }
             val realBmp = rememberLocalImageBitmap(entity.uri, maxDimensionPx = 1600)
@@ -2911,6 +3269,7 @@ fun EntityQuickPreviewModal(
                         .graphicsLayer {
                             scaleX = scale
                             scaleY = scale
+                            rotationZ = rotationDeg
                             translationX = offsetX
                             translationY = offsetY
                         },
@@ -2933,14 +3292,45 @@ fun EntityQuickPreviewModal(
                     }
                 }
 
-                IconButton(
-                    onClick = { fullScreenZoomOpen = false },
+                Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = 40.dp, end = 16.dp)
-                        .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                        .padding(top = 40.dp, end = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.Close, contentDescription = "Close full-screen photo", tint = Color.White)
+                    if (scale > 1.05f) {
+                        Surface(
+                            onClick = {
+                                scale = 1f
+                                offsetX = 0f
+                                offsetY = 0f
+                            },
+                            color = Color.Black.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Text(
+                                text = "Reset",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { rotationDeg = (rotationDeg + 90f) % 360f },
+                        modifier = Modifier
+                            .testTag("fullscreen_image_rotate_button")
+                            .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = "Rotate photo", tint = Color.White)
+                    }
+                    IconButton(
+                        onClick = { fullScreenZoomOpen = false },
+                        modifier = Modifier.background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Close full-screen photo", tint = Color.White)
+                    }
                 }
 
                 Surface(
@@ -2952,13 +3342,237 @@ fun EntityQuickPreviewModal(
                 ) {
                     Text(
                         text = if (scale > 1.05f) "${String.format(Locale.US, "%.1f", scale)}× · Double-tap to reset"
-                        else "${entity.value} · Pinch or double-tap to zoom",
+                        else "${entity.value} · Pinch, double-tap or rotate",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
+                }
+            }
+        }
+    }
+
+    // True-black full-screen in-app video player (no external app prompts!)
+    AnimatedVisibility(
+        visible = entity != null && fullScreenVideoOpen && entity.bucket == IndexBucket.VIDEOS,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        if (entity != null) {
+            val isReal = remember(entity.uri) { isRealLocalUri(entity.uri) }
+            val thumb = rememberLocalVideoThumbnail(entity.uri, maxDimensionPx = 1280)
+            var isPlaying by remember(entity.id) { mutableStateOf(true) }
+            var isMuted by remember(entity.id) { mutableStateOf(false) }
+            var speed by remember(entity.id) { mutableFloatStateOf(1f) }
+            var totalDurationMs by remember(entity.id) { mutableLongStateOf(12_000L) }
+            var positionMs by remember(entity.id) { mutableLongStateOf(0L) }
+            var seekRequestMs by remember(entity.id) { mutableStateOf<Long?>(null) }
+            var hasRealFrame by remember(entity.id) { mutableStateOf(false) }
+            var mediaError by remember(entity.id) { mutableStateOf(false) }
+
+            LaunchedEffect(isPlaying, isReal, mediaError, speed, totalDurationMs) {
+                if (isPlaying && (!isReal || mediaError)) {
+                    while (isPlaying) {
+                        delay(100L)
+                        val next = positionMs + (100f * speed).toLong()
+                        positionMs = if (next >= totalDurationMs) 0L else next
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .testTag("fullscreen_video_player")
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { isPlaying = !isPlaying }
+            ) {
+                if (!hasRealFrame && thumb != null) {
+                    Image(
+                        bitmap = thumb,
+                        contentDescription = entity.value,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                if (isReal && !entity.uri.isNullOrBlank() && !mediaError) {
+                    VideoTextureSurface(
+                        uri = entity.uri,
+                        isPlaying = isPlaying,
+                        isMuted = isMuted,
+                        playbackSpeed = speed,
+                        centerCrop = false,
+                        seekRequestMs = seekRequestMs,
+                        onSeekConsumed = { seekRequestMs = null },
+                        onDurationReady = { totalDurationMs = it },
+                        onPositionUpdate = { positionMs = it },
+                        onFirstFrameReady = { hasRealFrame = true },
+                        onError = { mediaError = true },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (!hasRealFrame && thumb == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(Color(0xFF0F172A), Color(0xFF083344), Color(0xFF1E1B4B))
+                                )
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.25f),
+                            modifier = Modifier.size(96.dp)
+                        )
+                    }
+                }
+
+                // Top Bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)))
+                        .padding(start = 16.dp, end = 12.dp, top = 40.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = entity.value,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = { fullScreenVideoOpen = false }) {
+                        Icon(Icons.Default.Close, contentDescription = "Close full-screen video", tint = Color.White)
+                    }
+                }
+
+                // Bottom Playback HUD
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f))))
+                        .padding(horizontal = 16.dp, vertical = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val progress = (positionMs.toFloat() / totalDurationMs.toFloat()).coerceIn(0f, 1f)
+                    Slider(
+                        value = progress,
+                        onValueChange = { frac ->
+                            val target = (frac * totalDurationMs).toLong().coerceIn(0L, totalDurationMs)
+                            positionMs = target
+                            seekRequestMs = target
+                        },
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color(0xFF38BDF8),
+                            activeTrackColor = Color(0xFF38BDF8),
+                            inactiveTrackColor = Color.White.copy(alpha = 0.30f)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${formatDurationMs(positionMs).ifEmpty { "0:00" }} / ${formatDurationMs(totalDurationMs).ifEmpty { "0:12" }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .testTag("fullscreen_video_speed_button")
+                                .sizeIn(minWidth = 44.dp, minHeight = 30.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.White.copy(alpha = 0.16f))
+                                .clickable(role = Role.Button) {
+                                    speed = when (speed) {
+                                        1f -> 1.5f
+                                        1.5f -> 2f
+                                        else -> 1f
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = when (speed) {
+                                    1.5f -> "1.5×"
+                                    2f -> "2×"
+                                    else -> "1×"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = {
+                            val target = (positionMs - 10_000L).coerceAtLeast(0L)
+                            positionMs = target
+                            seekRequestMs = target
+                        }) {
+                            Icon(Icons.Default.Replay10, contentDescription = "Back 10 seconds", tint = Color.White)
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF38BDF8))
+                                .testTag("fullscreen_video_play_pause")
+                                .clickable(role = Role.Button) { isPlaying = !isPlaying }
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause video" else "Play video",
+                                tint = Color(0xFF06283D),
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
+                        IconButton(onClick = {
+                            val target = (positionMs + 10_000L).coerceAtMost(totalDurationMs)
+                            positionMs = target
+                            seekRequestMs = target
+                        }) {
+                            Icon(Icons.Default.Forward10, contentDescription = "Forward 10 seconds", tint = Color.White)
+                        }
+                        IconButton(
+                            onClick = { isMuted = !isMuted },
+                            modifier = Modifier.testTag("fullscreen_video_mute")
+                        ) {
+                            Icon(
+                                imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = if (isMuted) "Unmute video" else "Mute video",
+                                tint = Color.White
+                            )
+                        }
+                    }
                 }
             }
         }
