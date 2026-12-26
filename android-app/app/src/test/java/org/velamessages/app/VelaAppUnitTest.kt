@@ -31,6 +31,7 @@ import org.velamessages.app.ui.components.fileExtensionBadge
 import org.velamessages.app.ui.components.formatByteSize
 import org.velamessages.app.ui.components.isAudioAttachment
 import org.velamessages.app.ui.components.isRealLocalUri
+import org.velamessages.app.ui.screens.groupConsecutiveMediaMessages
 
 class VelaAppUnitTest {
 
@@ -521,5 +522,39 @@ class VelaAppUnitTest {
         // Single final index rebuild populates links immediately
         repo.rebuildEntityIndex()
         assertTrue(repo.searchIndexedBucket(IndexBucket.LINKS, "example.org").isNotEmpty())
+    }
+
+    @Test
+    fun groupConsecutiveMediaMessages_mergesBurstAndKeepsAudioSeparate() {
+        val base = 1_750_000_000_000L
+        val m1 = org.velamessages.app.data.Message(
+            id = "b1", conversationId = "c1", senderAddress = "+1555", body = "",
+            direction = MessageDirection.INCOMING, status = org.velamessages.app.data.MessageStatus.DELIVERED,
+            timestamps = TimestampInfo(base, base),
+            attachments = listOf(Attachment(id = "a1", messageId = "b1", mimeType = "image/jpeg", fileName = "1.jpg", localUri = "content://media/vela/1.jpg"))
+        )
+        val m2 = m1.copy(
+            id = "b2", timestamps = TimestampInfo(base + 15_000L, base + 15_000L),
+            attachments = listOf(Attachment(id = "a2", messageId = "b2", mimeType = "image/jpeg", fileName = "2.jpg", localUri = "content://media/vela/2.jpg"))
+        )
+        val m3 = m1.copy(
+            id = "b3", body = "Check these out", timestamps = TimestampInfo(base + 30_000L, base + 30_000L),
+            attachments = listOf(Attachment(id = "a3", messageId = "b3", mimeType = "video/mp4", fileName = "3.mp4", localUri = "content://media/vela/3.mp4"))
+        )
+        val audio = m1.copy(
+            id = "aud1", body = "", timestamps = TimestampInfo(base + 40_000L, base + 40_000L),
+            attachments = listOf(Attachment(id = "aa", messageId = "aud1", mimeType = "audio/mp4", fileName = "note.m4a", localUri = "content://media/vela/note.m4a"))
+        )
+        val otherSender = m1.copy(
+            id = "other", senderAddress = "+1999", timestamps = TimestampInfo(base + 45_000L, base + 45_000L),
+            attachments = listOf(Attachment(id = "ao", messageId = "other", mimeType = "image/png", fileName = "4.png", localUri = "content://media/vela/4.png"))
+        )
+
+        val groups = groupConsecutiveMediaMessages(listOf(m1, m2, m3, audio, otherSender))
+        assertEquals(3, groups.size)
+        assertEquals(3, groups[0].mergedAttachments.size)
+        assertEquals("Check these out", groups[0].captionText)
+        assertEquals("aud1", groups[1].primaryMessage.id)
+        assertEquals("other", groups[2].primaryMessage.id)
     }
 }

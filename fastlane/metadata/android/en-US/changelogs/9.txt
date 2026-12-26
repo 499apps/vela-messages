@@ -1,0 +1,5 @@
+What's new in Vela Messages v1.1.2:
+• True X.com-style horizontal swipeable galleries everywhere — Inbox Images, Videos & Files now scroll horizontally with a hero carousel & per-conversation rails.
+• Consecutive photo/video/file MMS messages automatically merge into one horizontal carousel bubble.
+• In-thread rotary gallery shows a single horizontal carousel with live item card & Jump to Message.
+• Added 12 automated Compose UI & device tests.

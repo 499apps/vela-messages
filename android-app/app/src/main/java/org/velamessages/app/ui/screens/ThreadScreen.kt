@@ -26,7 +26,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -98,6 +100,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -108,7 +111,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -132,6 +134,7 @@ import org.velamessages.app.ui.components.MediaCarouselRow
 import org.velamessages.app.ui.components.RotarySelectorOverlay
 import org.velamessages.app.ui.components.SmallRotaryFab
 import org.velamessages.app.ui.components.icon
+import org.velamessages.app.ui.components.isAudioAttachment
 import org.velamessages.app.ui.components.isImageAttachment
 import org.velamessages.app.ui.components.isRealLocalUri
 import org.velamessages.app.ui.components.isVideoAttachment
@@ -172,10 +175,82 @@ private val THREAD_ROTARY_LABELS = mapOf(
     IndexBucket.CHATS to "All"
 )
 
+data class ThreadDisplayGroup(
+    val primaryMessage: Message,
+    val messages: List<Message>,
+    val mergedAttachments: List<Attachment>,
+    val captionText: String
+)
+
+/**
+ * Merges consecutive single/multi-attachment photo, video, or file messages from the same sender
+ * within 5 minutes on the same day into ONE horizontal X.com-style carousel bubble.
+ * Audio voice notes remain individual playable bubbles.
+ */
+fun groupConsecutiveMediaMessages(messages: List<Message>): List<ThreadDisplayGroup> {
+    if (messages.isEmpty()) return emptyList()
+    val groups = mutableListOf<ThreadDisplayGroup>()
+    fun hasNonAudioMedia(m: Message): Boolean =
+        m.attachments.isNotEmpty() && m.attachments.none { att ->
+            val n = att.fileName?.takeIf { it.isNotBlank() } ?: att.localUri.substringAfterLast('/')
+            isAudioAttachment(n, att.mimeType)
+        }
+    fun cleanCaption(body: String): String =
+        body.trim().let { if (it.equals("[Attachment]", ignoreCase = true)) "" else it }
+
+    var i = 0
+    while (i < messages.size) {
+        val first = messages[i]
+        if (!hasNonAudioMedia(first)) {
+            groups.add(
+                ThreadDisplayGroup(
+                    primaryMessage = first,
+                    messages = listOf(first),
+                    mergedAttachments = first.attachments,
+                    captionText = first.body
+                )
+            )
+            i++
+            continue
+        }
+
+        val cluster = mutableListOf(first)
+        val mergedAtts = first.attachments.toMutableList()
+        var caption = cleanCaption(first.body)
+        var j = i + 1
+        while (j < messages.size) {
+            val cand = messages[j]
+            val prev = cluster.last()
+            val candCap = cleanCaption(cand.body)
+            val canMerge = hasNonAudioMedia(cand) &&
+                cand.direction == prev.direction &&
+                cand.senderAddress == prev.senderAddress &&
+                isSameDay(prev.timestamps.sentAtMs, cand.timestamps.sentAtMs) &&
+                kotlin.math.abs(cand.timestamps.sentAtMs - prev.timestamps.sentAtMs) < 5 * 60_000L &&
+                !(caption.isNotEmpty() && candCap.isNotEmpty())
+            if (!canMerge) break
+            cluster.add(cand)
+            mergedAtts.addAll(cand.attachments)
+            if (caption.isEmpty() && candCap.isNotEmpty()) caption = candCap
+            j++
+        }
+        groups.add(
+            ThreadDisplayGroup(
+                primaryMessage = cluster.last(),
+                messages = cluster,
+                mergedAttachments = mergedAtts,
+                captionText = caption.ifEmpty { if (cluster.size == 1) first.body else "" }
+            )
+        )
+        i = j
+    }
+    return groups
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ThreadScreen(
-    activity: FragmentActivity,
+    activity: FragmentActivity?,
     repository: VelaRepository,
     undoSendController: UndoSendController,
     conversationId: String,
@@ -319,43 +394,50 @@ fun ThreadScreen(
             filtered.sortedBy { it.timestamps.receivedAtMs }
         }
     }
+    val displayGroups = remember(visibleMessages) {
+        groupConsecutiveMediaMessages(visibleMessages)
+    }
 
     LaunchedEffect(conversationId) {
         repository.markConversationRead(conversationId)
     }
 
-    LaunchedEffect(conversationId, newestFirst, visibleMessages.isEmpty()) {
-        if (visibleMessages.isNotEmpty()) {
-            val targetIdx = if (newestFirst) 0 else visibleMessages.lastIndex
+    LaunchedEffect(conversationId, newestFirst, displayGroups.isEmpty()) {
+        if (displayGroups.isNotEmpty()) {
+            val targetIdx = if (newestFirst) 0 else displayGroups.lastIndex
             listState.scrollToItem(targetIdx)
         }
     }
 
-    val newestMsgId = if (newestFirst) visibleMessages.firstOrNull()?.id else visibleMessages.lastOrNull()?.id
+    val newestMsgId = if (newestFirst) {
+        displayGroups.firstOrNull()?.primaryMessage?.id
+    } else {
+        displayGroups.lastOrNull()?.messages?.lastOrNull()?.id
+    }
     LaunchedEffect(newestMsgId, newestFirst) {
-        if (newestMsgId != null && visibleMessages.isNotEmpty()) {
+        if (newestMsgId != null && displayGroups.isNotEmpty()) {
             if (newestFirst) {
                 if (listState.firstVisibleItemIndex <= 2) {
                     listState.animateScrollToItem(0)
                 }
             } else {
                 val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                if (lastVisible >= visibleMessages.lastIndex - 3) {
-                    listState.animateScrollToItem(visibleMessages.lastIndex)
+                if (lastVisible >= displayGroups.lastIndex - 3) {
+                    listState.animateScrollToItem(displayGroups.lastIndex)
                 }
             }
         }
     }
 
-    val showScrollToTop by remember(visibleMessages.size) {
-        derivedStateOf { visibleMessages.size > 4 && listState.firstVisibleItemIndex >= 2 }
+    val showScrollToTop by remember(displayGroups.size) {
+        derivedStateOf { displayGroups.size > 4 && listState.firstVisibleItemIndex >= 2 }
     }
-    val showScrollToBottom by remember(newestFirst, visibleMessages.size) {
+    val showScrollToBottom by remember(newestFirst, displayGroups.size) {
         derivedStateOf {
-            if (newestFirst || visibleMessages.isEmpty()) false
+            if (newestFirst || displayGroups.isEmpty()) false
             else {
                 val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                lastVisible < visibleMessages.lastIndex - 1
+                lastVisible < displayGroups.lastIndex - 1
             }
         }
     }
@@ -767,20 +849,123 @@ fun ThreadScreen(
                     state = filterListState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 120.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    if (
-                        threadBucketResults.size >= 2 &&
-                        activeThreadBucket in setOf(IndexBucket.IMAGES, IndexBucket.VIDEOS, IndexBucket.FILES)
+                    if (activeThreadBucket in setOf(IndexBucket.IMAGES, IndexBucket.VIDEOS, IndexBucket.FILES) &&
+                        threadBucketResults.isNotEmpty()
                     ) {
                         item(key = "thread_media_carousel") {
-                            EntityMediaCarouselRow(
-                                entities = threadBucketResults,
-                                onEntityClick = { previewTargetEntity = it }
-                            )
-                        }
-                    }
+                            var activeThreadMediaIdx by remember(activeThreadBucket, threadBucketQuery, threadBucketResults.size) {
+                                mutableIntStateOf(0)
+                            }
+                            val safeIdx = activeThreadMediaIdx.coerceIn(0, threadBucketResults.lastIndex)
+                            val focusedEntity = threadBucketResults[safeIdx]
 
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                EntityMediaCarouselRow(
+                                    entities = threadBucketResults,
+                                    onEntityClick = { previewTargetEntity = it },
+                                    cardWidthDp = 276.dp,
+                                    cardHeightDp = 224.dp,
+                                    carouselTestTag = "thread_horizontal_gallery",
+                                    itemTagPrefix = "thread_gallery_item",
+                                    onActiveIndexChanged = { activeThreadMediaIdx = it }
+                                )
+
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { previewTargetEntity = focusedEntity }
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = focusedEntity.value,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = formatShortTime(focusedEntity.timestampMs),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                        if (focusedEntity.contextSnippet.isNotBlank()) {
+                                            Text(
+                                                text = focusedEntity.contextSnippet,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Button(
+                                                onClick = { previewTargetEntity = focusedEntity },
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text("Quick Preview", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                            }
+                                            if (isRealLocalUri(focusedEntity.uri)) {
+                                                OutlinedButton(
+                                                    onClick = { launchExternalEntityAction(focusedEntity) },
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(8.dp))
+                                                    Text(
+                                                        text = if (focusedEntity.bucket == IndexBucket.VIDEOS) "Play Video" else "Open External App",
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val targetMsgId = focusedEntity.messageId
+                                                    activeThreadBucket = IndexBucket.CHATS
+                                                    threadBucketQuery = ""
+                                                    inThreadQuery = ""
+                                                    val targetIdx = allMessages
+                                                        .let { list ->
+                                                            if (newestFirst) list.sortedByDescending { it.timestamps.receivedAtMs }
+                                                            else list.sortedBy { it.timestamps.receivedAtMs }
+                                                        }
+                                                        .let { groupConsecutiveMediaMessages(it) }
+                                                        .indexOfFirst { g -> g.messages.any { it.id == targetMsgId } }
+                                                    if (targetIdx >= 0) {
+                                                        scope.launch { listState.animateScrollToItem(targetIdx) }
+                                                    }
+                                                },
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text("Jump to Message", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
                     items(threadBucketResults, key = { it.id }) { entity ->
                         Card(
                             modifier = Modifier
@@ -877,7 +1062,8 @@ fun ThreadScreen(
                                                     if (newestFirst) list.sortedByDescending { it.timestamps.receivedAtMs }
                                                     else list.sortedBy { it.timestamps.receivedAtMs }
                                                 }
-                                                .indexOfFirst { it.id == targetMsgId }
+                                                .let { groupConsecutiveMediaMessages(it) }
+                                                .indexOfFirst { g -> g.messages.any { it.id == targetMsgId } }
                                             if (targetIdx >= 0) {
                                                 scope.launch { listState.animateScrollToItem(targetIdx) }
                                             }
@@ -889,6 +1075,7 @@ fun ThreadScreen(
                                 }
                             }
                         }
+                    }
                     }
 
                     if (threadBucketResults.isEmpty()) {
@@ -918,12 +1105,13 @@ fun ThreadScreen(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp)
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 116.dp)
         ) {
-            itemsIndexed(visibleMessages, key = { _, m -> m.id }) { index, msg ->
+            itemsIndexed(displayGroups, key = { _, g -> g.primaryMessage.id }) { index, group ->
+                val msg = group.primaryMessage
                 val isOut = msg.direction == MessageDirection.OUTGOING
-                val prev = visibleMessages.getOrNull(index - 1)
-                val next = visibleMessages.getOrNull(index + 1)
+                val prev = displayGroups.getOrNull(index - 1)?.primaryMessage
+                val next = displayGroups.getOrNull(index + 1)?.primaryMessage
                 val showDateDivider = prev == null || !isSameDay(prev.timestamps.sentAtMs, msg.timestamps.sentAtMs)
                 val sameSenderPrev = !showDateDivider &&
                     prev.direction == msg.direction &&
@@ -992,41 +1180,38 @@ fun ThreadScreen(
                     msg.replyToMessageId?.let { rid -> allMessages.firstOrNull { it.id == rid } }
                 }
 
+                var swipeAllowed by remember(msg.id) { mutableStateOf(false) }
+                var swipeTriggered by remember(msg.id) { mutableStateOf(false) }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = if (showDateDivider) 0.dp else if (sameSenderPrev) 2.dp else 8.dp)
-                        .pointerInput(msg.id) {
-                            var allowed = false
-                            var triggered = false
-                            detectHorizontalDragGestures(
-                                onDragStart = { start ->
-                                    allowed = start.x > edgeGuardPx
-                                    triggered = false
-                                },
-                                onDragEnd = {
-                                    if (allowed && triggered) {
-                                        replyTargetMessage = msg
+                        .draggable(
+                            orientation = Orientation.Horizontal,
+                            state = rememberDraggableState { dragAmount ->
+                                if (!swipeAllowed) return@rememberDraggableState
+                                if (dragAmount > 0f || swipeOffset.value > 0f) {
+                                    val next = (swipeOffset.value + dragAmount).coerceIn(0f, maxDragPx)
+                                    if (next >= triggerPx && !swipeTriggered) {
+                                        swipeTriggered = true
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                     }
-                                    scope.launch { swipeOffset.animateTo(0f, spring(dampingRatio = 0.72f)) }
-                                },
-                                onDragCancel = {
-                                    scope.launch { swipeOffset.animateTo(0f, spring(dampingRatio = 0.72f)) }
-                                },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    if (!allowed) return@detectHorizontalDragGestures
-                                    if (dragAmount > 0f || swipeOffset.value > 0f) {
-                                        val next = (swipeOffset.value + dragAmount).coerceIn(0f, maxDragPx)
-                                        if (next >= triggerPx && !triggered) {
-                                            triggered = true
-                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                        }
-                                        scope.launch { swipeOffset.snapTo(next) }
-                                        change.consume()
-                                    }
+                                    scope.launch { swipeOffset.snapTo(next) }
                                 }
-                            )
-                        }
+                            },
+                            onDragStarted = { start ->
+                                swipeAllowed = start.x > edgeGuardPx
+                                swipeTriggered = false
+                            },
+                            onDragStopped = {
+                                if (swipeAllowed && swipeTriggered) {
+                                    replyTargetMessage = msg
+                                }
+                                swipeAllowed = false
+                                swipeTriggered = false
+                                scope.launch { swipeOffset.animateTo(0f, spring(dampingRatio = 0.72f)) }
+                            }
+                        )
                 ) {
                     if (swipeOffset.value > 4f) {
                         val frac = (swipeOffset.value / triggerPx).coerceIn(0f, 1f)
@@ -1057,20 +1242,16 @@ fun ThreadScreen(
                         .offset { IntOffset(swipeOffset.value.roundToInt(), 0) },
                     horizontalAlignment = if (isOut) Alignment.End else Alignment.Start
                 ) {
-                    Surface(
-                        color = bubbleColor,
-                        shape = RoundedCornerShape(
-                            topStart = if (!isOut && sameSenderPrev) 6.dp else 18.dp,
-                            topEnd = if (isOut && sameSenderPrev) 6.dp else 18.dp,
-                            bottomStart = if (!isOut && !sameSenderNext) 4.dp else if (!isOut) 6.dp else 18.dp,
-                            bottomEnd = if (isOut && !sameSenderNext) 4.dp else if (isOut) 6.dp else 18.dp
-                        ),
+                    val bubbleShape = RoundedCornerShape(
+                        topStart = if (!isOut && sameSenderPrev) 6.dp else 18.dp,
+                        topEnd = if (isOut && sameSenderPrev) 6.dp else 18.dp,
+                        bottomStart = if (!isOut && !sameSenderNext) 4.dp else if (!isOut) 6.dp else 18.dp,
+                        bottomEnd = if (isOut && !sameSenderNext) 4.dp else if (isOut) 6.dp else 18.dp
+                    )
+                    Box(
                         modifier = Modifier
-                            .widthIn(max = 284.dp)
-                            .combinedClickable(
-                                onClick = { infoTargetMessage = msg },
-                                onLongClick = { reactionTargetMessage = msg }
-                            )
+                            .widthIn(max = if (group.mergedAttachments.isNotEmpty()) 316.dp else 284.dp)
+                            .background(bubbleColor, bubbleShape)
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)) {
                             if (quotedMessage != null) {
@@ -1083,7 +1264,7 @@ fun ThreadScreen(
                                         .fillMaxWidth()
                                         .padding(bottom = 6.dp)
                                         .clickable {
-                                            val qIdx = visibleMessages.indexOfFirst { it.id == quotedMessage.id }
+                                            val qIdx = displayGroups.indexOfFirst { g -> g.messages.any { it.id == quotedMessage.id } }
                                             if (qIdx >= 0) {
                                                 scope.launch { listState.animateScrollToItem(qIdx) }
                                             }
@@ -1124,9 +1305,9 @@ fun ThreadScreen(
                                     }
                                 }
                             }
-                            if (msg.attachments.isNotEmpty()) {
+                            if (group.mergedAttachments.isNotEmpty()) {
                                 MediaCarouselRow(
-                                    attachments = msg.attachments,
+                                    attachments = group.mergedAttachments,
                                     onAttachmentClick = { att ->
                                         val attName = att.fileName?.takeIf { it.isNotBlank() }
                                             ?: att.localUri.substringAfterLast('/').ifBlank { "attachment" }
@@ -1150,7 +1331,7 @@ fun ThreadScreen(
                                             bucket = bucket,
                                             value = attName,
                                             displayLabel = label,
-                                            contextSnippet = msg.body,
+                                            contextSnippet = group.captionText,
                                             timestampMs = msg.timestamps.sentAtMs,
                                             uri = att.localUri,
                                             mimeType = att.mimeType,
@@ -1159,43 +1340,53 @@ fun ThreadScreen(
                                             height = att.height
                                         )
                                     },
-                                    modifier = Modifier.padding(bottom = 6.dp)
+                                    modifier = Modifier.padding(bottom = if (group.captionText.isNotEmpty()) 6.dp else 0.dp)
                                 )
                             }
-                            // Partial text selection inside bubbles
-                            SelectionContainer {
-                                Text(
-                                    text = msg.body,
-                                    color = textColor,
-                                    style = MaterialTheme.typography.bodyLarge
-                                )
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = formatShortTime(msg.timestamps.sentAtMs),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = textColor.copy(alpha = 0.72f)
-                                )
-                                if (msg.timestamps.wasDelayed()) {
-                                    Text(
-                                        text = "· delayed",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (isOut) textColor.copy(alpha = 0.8f) else Color(0xFFF59E0B)
+                            Column(
+                                modifier = Modifier
+                                    .combinedClickable(
+                                        onClick = { infoTargetMessage = msg },
+                                        onLongClick = { reactionTargetMessage = msg }
                                     )
-                                }
-                                if (isOut) {
-                                    val (icon, tint) = when (msg.status) {
-                                        MessageStatus.DISPLAYED -> Icons.Default.DoneAll to Color(0xFF6EE7B7)
-                                        MessageStatus.DELIVERED -> Icons.Default.DoneAll to textColor.copy(alpha = 0.88f)
-                                        MessageStatus.SENT -> Icons.Default.Check to textColor.copy(alpha = 0.88f)
-                                        MessageStatus.PENDING_DELAY -> Icons.Default.Schedule to textColor.copy(alpha = 0.88f)
-                                        else -> Icons.Default.Check to textColor.copy(alpha = 0.55f)
+                            ) {
+                                if (group.captionText.isNotEmpty()) {
+                                    // Partial text selection inside bubbles
+                                    SelectionContainer {
+                                        Text(
+                                            text = group.captionText,
+                                            color = textColor,
+                                            style = MaterialTheme.typography.bodyLarge
+                                        )
                                     }
-                                    Icon(icon, null, tint = tint, modifier = Modifier.size(14.dp))
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = formatShortTime(msg.timestamps.sentAtMs),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = textColor.copy(alpha = 0.72f)
+                                    )
+                                    if (msg.timestamps.wasDelayed()) {
+                                        Text(
+                                            text = "· delayed",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isOut) textColor.copy(alpha = 0.8f) else Color(0xFFF59E0B)
+                                        )
+                                    }
+                                    if (isOut) {
+                                        val (icon, tint) = when (msg.status) {
+                                            MessageStatus.DISPLAYED -> Icons.Default.DoneAll to Color(0xFF6EE7B7)
+                                            MessageStatus.DELIVERED -> Icons.Default.DoneAll to textColor.copy(alpha = 0.88f)
+                                            MessageStatus.SENT -> Icons.Default.Check to textColor.copy(alpha = 0.88f)
+                                            MessageStatus.PENDING_DELAY -> Icons.Default.Schedule to textColor.copy(alpha = 0.88f)
+                                            else -> Icons.Default.Check to textColor.copy(alpha = 0.55f)
+                                        }
+                                        Icon(icon, null, tint = tint, modifier = Modifier.size(14.dp))
+                                    }
                                 }
                             }
                         }
@@ -1309,8 +1500,8 @@ fun ThreadScreen(
             ) {
                 SmallFloatingActionButton(
                     onClick = {
-                        if (visibleMessages.isNotEmpty()) {
-                            scope.launch { listState.animateScrollToItem(visibleMessages.lastIndex) }
+                        if (displayGroups.isNotEmpty()) {
+                            scope.launch { listState.animateScrollToItem(displayGroups.lastIndex) }
                         }
                     }
                 ) {
@@ -1391,7 +1582,8 @@ fun ThreadScreen(
                         if (newestFirst) list.sortedByDescending { it.timestamps.receivedAtMs }
                         else list.sortedBy { it.timestamps.receivedAtMs }
                     }
-                    .indexOfFirst { it.id == targetMsgId }
+                    .let { groupConsecutiveMediaMessages(it) }
+                    .indexOfFirst { g -> g.messages.any { it.id == targetMsgId } }
                 if (targetIdx >= 0) {
                     scope.launch { listState.animateScrollToItem(targetIdx) }
                 }

@@ -89,6 +89,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -99,6 +100,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -115,6 +117,7 @@ import org.velamessages.app.platform.security.VaultBiometricManager
 import org.velamessages.app.platform.telephony.DefaultSmsRoleManager
 import org.velamessages.app.platform.telephony.TelephonySyncWorker
 import org.velamessages.app.ui.components.AvatarBadge
+import org.velamessages.app.ui.components.EntityMediaCarouselRow
 import org.velamessages.app.ui.components.EntityPreviewBanner
 import org.velamessages.app.ui.components.EntityQuickPreviewModal
 import org.velamessages.app.ui.components.RotarySelectorOverlay
@@ -134,7 +137,7 @@ import android.content.Context
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InboxScreen(
-    activity: FragmentActivity,
+    activity: FragmentActivity?,
     repository: VelaRepository,
     onOpenThread: (String) -> Unit,
     onOpenTrash: () -> Unit,
@@ -401,7 +404,7 @@ fun InboxScreen(
                     }
                     IconButton(onClick = {
                         VaultBiometricManager.authenticate(
-                            activity = activity,
+                            activity = activity ?: return@IconButton,
                             onSuccess = {
                                 repository.updateSettings { it.copy(vaultUnlocked = true) }
                                 Toast.makeText(context, "Vault unlocked", Toast.LENGTH_SHORT).show()
@@ -641,6 +644,7 @@ fun InboxScreen(
                                         .fillMaxWidth()
                                         .height(6.dp)
                                         .clip(RoundedCornerShape(3.dp))
+                                        .testTag("sync_progress_bar")
                                 )
                             } else {
                                 LinearProgressIndicator(
@@ -648,6 +652,7 @@ fun InboxScreen(
                                         .fillMaxWidth()
                                         .height(6.dp)
                                         .clip(RoundedCornerShape(3.dp))
+                                        .testTag("sync_progress_bar")
                                 )
                             }
                         } else if (hasError) {
@@ -792,47 +797,132 @@ fun InboxScreen(
                         state = bucketListState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 120.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        if (activeBucket in setOf(IndexBucket.IMAGES, IndexBucket.VIDEOS)) {
-                            items(bucketResults.chunked(2)) { pair ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    pair.forEach { ent ->
+                        if (activeBucket in setOf(IndexBucket.IMAGES, IndexBucket.VIDEOS, IndexBucket.FILES) &&
+                            bucketResults.isNotEmpty()
+                        ) {
+                            item(key = "inbox_hero_horizontal_gallery") {
+                                var activeGalleryIndex by remember(activeBucket, bucketSearchText, bucketResults.size) {
+                                    mutableIntStateOf(0)
+                                }
+                                val safeIndex = activeGalleryIndex.coerceIn(0, bucketResults.lastIndex)
+                                val focusedItem = bucketResults[safeIndex]
+
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    EntityMediaCarouselRow(
+                                        entities = bucketResults,
+                                        onEntityClick = { previewTargetEntity = it },
+                                        cardWidthDp = 268.dp,
+                                        cardHeightDp = 208.dp,
+                                        carouselTestTag = "inbox_horizontal_gallery",
+                                        itemTagPrefix = "inbox_gallery_item",
+                                        onActiveIndexChanged = { activeGalleryIndex = it }
+                                    )
+
+                                    Card(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { previewTargetEntity = focusedItem }
+                                    ) {
                                         Column(
                                             modifier = Modifier
-                                                .weight(1f)
-                                                .clickable { previewTargetEntity = ent },
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                .fillMaxWidth()
+                                                .padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(148.dp)
-                                                    .clip(RoundedCornerShape(14.dp))
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                EntityPreviewBanner(
-                                                    entity = ent,
-                                                    onQuickPreview = { previewTargetEntity = ent },
-                                                    onCopy = copyToClipboard,
-                                                    compactTile = true,
-                                                    modifier = Modifier.fillMaxSize()
+                                                Text(
+                                                    text = focusedItem.value,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(
+                                                    text = formatShortTime(focusedItem.timestampMs),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    softWrap = false
                                                 )
                                             }
                                             Text(
-                                                text = "${ent.conversationTitle} · ${formatShortTime(ent.timestampMs)}",
-                                                style = MaterialTheme.typography.labelSmall,
+                                                text = "${focusedItem.conversationTitle} · ${focusedItem.contextSnippet}",
+                                                style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.padding(horizontal = 2.dp)
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
                                             )
+                                            Column(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Button(
+                                                    onClick = { previewTargetEntity = focusedItem },
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Text("Quick Preview", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { onOpenThread(focusedItem.conversationId) },
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Text("Open in Chat", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                                }
+                                            }
                                         }
                                     }
-                                    if (pair.size == 1) {
-                                        Spacer(Modifier.weight(1f))
+                                }
+                            }
+
+                            val byConversation = bucketResults.groupBy { it.conversationId }
+                            if (byConversation.size >= 2) {
+                                item(key = "hdr_by_conv") {
+                                    Text(
+                                        text = "BY CONVERSATION",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(top = 4.dp)
+                                    )
+                                }
+                                byConversation.forEach { (convId, groupItems) ->
+                                    val convTitle = groupItems.first().conversationTitle
+                                    item(key = "conv_rail_$convId") {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "$convTitle (${groupItems.size})",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                TextButton(onClick = { onOpenThread(convId) }) {
+                                                    Text("Open", maxLines = 1, softWrap = false)
+                                                }
+                                            }
+                                            EntityMediaCarouselRow(
+                                                entities = groupItems,
+                                                onEntityClick = { previewTargetEntity = it },
+                                                cardWidthDp = 228.dp,
+                                                cardHeightDp = 164.dp,
+                                                carouselTestTag = "inbox_conv_gallery_$convId",
+                                                itemTagPrefix = "inbox_conv_item_$convId"
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -983,7 +1073,7 @@ fun InboxScreen(
                                 swipeRightAction = settings.swipeRightAction,
                                 onSwipe = { action -> handleSwipeWithUndo(conv, action) },
                                 onClick = {
-                                    if (conv.isVaultLocked && !settings.vaultUnlocked) {
+                                    if (conv.isVaultLocked && !settings.vaultUnlocked && activity != null) {
                                         VaultBiometricManager.authenticate(
                                             activity = activity,
                                             onSuccess = {
@@ -1017,7 +1107,7 @@ fun InboxScreen(
                                 swipeRightAction = settings.swipeRightAction,
                                 onSwipe = { action -> handleSwipeWithUndo(conv, action) },
                                 onClick = {
-                                    if (conv.isVaultLocked && !settings.vaultUnlocked) {
+                                    if (conv.isVaultLocked && !settings.vaultUnlocked && activity != null) {
                                         VaultBiometricManager.authenticate(
                                             activity = activity,
                                             onSuccess = {

@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -94,6 +95,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -2046,7 +2049,9 @@ fun MediaCarouselRow(
     LazyRow(
         state = rowState,
         flingBehavior = rememberSnapFlingBehavior(lazyListState = rowState),
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("media_carousel_row"),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         itemsIndexed(attachments, key = { idx, att -> "${att.id}_$idx" }) { idx, att ->
@@ -2058,8 +2063,9 @@ fun MediaCarouselRow(
 
             Box(
                 modifier = Modifier
-                    .size(width = 212.dp, height = 160.dp)
+                    .size(width = 232.dp, height = 176.dp)
                     .clip(RoundedCornerShape(14.dp))
+                    .testTag("carousel_item_$idx")
             ) {
                 when {
                     isImg -> PhotoPreviewBanner(
@@ -2068,7 +2074,7 @@ fun MediaCarouselRow(
                         byteSize = att.byteSize,
                         width = att.width,
                         height = att.height,
-                        heightDp = 160.dp,
+                        heightDp = 176.dp,
                         showPreviewPill = false,
                         onClick = { onAttachmentClick(att) },
                         modifier = Modifier.fillMaxSize()
@@ -2078,7 +2084,7 @@ fun MediaCarouselRow(
                         uri = att.localUri,
                         byteSize = att.byteSize,
                         durationMs = att.durationMs,
-                        heightDp = 160.dp,
+                        heightDp = 176.dp,
                         showPreviewPill = false,
                         onClick = { onAttachmentClick(att) },
                         modifier = Modifier.fillMaxSize()
@@ -2116,63 +2122,30 @@ fun MediaCarouselRow(
 fun EntityMediaCarouselRow(
     entities: List<IndexedEntity>,
     onEntityClick: (IndexedEntity) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    cardWidthDp: Dp = 264.dp,
+    cardHeightDp: Dp = 200.dp,
+    carouselTestTag: String = "entity_horizontal_gallery",
+    itemTagPrefix: String = "gallery_item",
+    onActiveIndexChanged: ((Int) -> Unit)? = null
 ) {
     if (entities.isEmpty()) return
     if (entities.size == 1) {
+        LaunchedEffect(entities.first().id) {
+            onActiveIndexChanged?.invoke(0)
+        }
         val ent = entities.first()
         Box(
             modifier = modifier
                 .fillMaxWidth()
-                .height(172.dp)
+                .height(cardHeightDp)
                 .clip(RoundedCornerShape(14.dp))
+                .testTag(carouselTestTag)
         ) {
-            when (ent.bucket) {
-                IndexBucket.IMAGES -> PhotoPreviewBanner(
-                    fileName = ent.value,
-                    uri = ent.uri,
-                    byteSize = ent.byteSize,
-                    width = ent.width,
-                    height = ent.height,
-                    heightDp = 172.dp,
-                    showPreviewPill = false,
-                    onClick = { onEntityClick(ent) },
-                    modifier = Modifier.fillMaxSize()
-                )
-                IndexBucket.VIDEOS -> VideoPreviewBanner(
-                    fileName = ent.value,
-                    uri = ent.uri,
-                    byteSize = ent.byteSize,
-                    durationMs = null,
-                    heightDp = 172.dp,
-                    showPreviewPill = true,
-                    onClick = { onEntityClick(ent) },
-                    modifier = Modifier.fillMaxSize()
-                )
-                else -> CarouselFileCard(
-                    fileName = ent.value,
-                    mimeType = ent.mimeType,
-                    byteSize = ent.byteSize,
-                    onClick = { onEntityClick(ent) },
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
-        return
-    }
-    val rowState = rememberLazyListState()
-    LazyRow(
-        state = rowState,
-        flingBehavior = rememberSnapFlingBehavior(lazyListState = rowState),
-        modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        itemsIndexed(entities, key = { idx, ent -> "${ent.id}_$idx" }) { idx, ent ->
             Box(
                 modifier = Modifier
-                    .size(width = 244.dp, height = 172.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .fillMaxSize()
+                    .testTag("${itemTagPrefix}_0")
             ) {
                 when (ent.bucket) {
                     IndexBucket.IMAGES -> PhotoPreviewBanner(
@@ -2181,7 +2154,7 @@ fun EntityMediaCarouselRow(
                         byteSize = ent.byteSize,
                         width = ent.width,
                         height = ent.height,
-                        heightDp = 172.dp,
+                        heightDp = cardHeightDp,
                         showPreviewPill = false,
                         onClick = { onEntityClick(ent) },
                         modifier = Modifier.fillMaxSize()
@@ -2191,7 +2164,61 @@ fun EntityMediaCarouselRow(
                         uri = ent.uri,
                         byteSize = ent.byteSize,
                         durationMs = null,
-                        heightDp = 172.dp,
+                        heightDp = cardHeightDp,
+                        showPreviewPill = true,
+                        onClick = { onEntityClick(ent) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    else -> CarouselFileCard(
+                        fileName = ent.value,
+                        mimeType = ent.mimeType,
+                        byteSize = ent.byteSize,
+                        onClick = { onEntityClick(ent) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+        return
+    }
+    val rowState = rememberLazyListState()
+    LaunchedEffect(rowState.firstVisibleItemIndex) {
+        onActiveIndexChanged?.invoke(rowState.firstVisibleItemIndex)
+    }
+    LazyRow(
+        state = rowState,
+        flingBehavior = rememberSnapFlingBehavior(lazyListState = rowState),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag(carouselTestTag),
+        contentPadding = PaddingValues(horizontal = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        itemsIndexed(entities, key = { idx, ent -> "${ent.id}_$idx" }) { idx, ent ->
+            Box(
+                modifier = Modifier
+                    .size(width = cardWidthDp, height = cardHeightDp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .testTag("${itemTagPrefix}_$idx")
+            ) {
+                when (ent.bucket) {
+                    IndexBucket.IMAGES -> PhotoPreviewBanner(
+                        fileName = ent.value,
+                        uri = ent.uri,
+                        byteSize = ent.byteSize,
+                        width = ent.width,
+                        height = ent.height,
+                        heightDp = cardHeightDp,
+                        showPreviewPill = false,
+                        onClick = { onEntityClick(ent) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    IndexBucket.VIDEOS -> VideoPreviewBanner(
+                        fileName = ent.value,
+                        uri = ent.uri,
+                        byteSize = ent.byteSize,
+                        durationMs = null,
+                        heightDp = cardHeightDp,
                         showPreviewPill = false,
                         onClick = { onEntityClick(ent) },
                         modifier = Modifier.fillMaxSize()
@@ -2299,10 +2326,11 @@ fun AudioWaveformBubbleCard(
         }
     }
 
-    Surface(
-        color = Color.Black.copy(alpha = 0.24f),
-        shape = RoundedCornerShape(14.dp),
-        modifier = modifier.fillMaxWidth()
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.Black.copy(alpha = 0.24f))
     ) {
         Row(
             modifier = Modifier
@@ -2311,21 +2339,20 @@ fun AudioWaveformBubbleCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Surface(
-                shape = CircleShape,
-                color = accentColor,
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(40.dp)
-                    .clickable { isPlaying = !isPlaying }
+                    .clip(CircleShape)
+                    .background(accentColor)
+                    .clickable(role = Role.Button) { isPlaying = !isPlaying }
             ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause voice message" else "Play voice message",
-                        tint = Color(0xFF06283D),
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
+                Icon(
+                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (isPlaying) "Pause voice message" else "Play voice message",
+                    tint = Color(0xFF06283D),
+                    modifier = Modifier.size(22.dp)
+                )
             }
 
             Column(
@@ -2376,16 +2403,21 @@ fun AudioWaveformBubbleCard(
                         maxLines = 1,
                         softWrap = false
                     )
-                    Surface(
-                        color = contentColor.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.clickable {
-                            speed = when (speed) {
-                                1f -> 1.5f
-                                1.5f -> 2f
-                                else -> 1f
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .testTag("audio_speed_button")
+                            .sizeIn(minWidth = 44.dp, minHeight = 30.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(contentColor.copy(alpha = 0.16f))
+                            .clickable(role = Role.Button) {
+                                speed = when (speed) {
+                                    1f -> 1.5f
+                                    1.5f -> 2f
+                                    else -> 1f
+                                }
                             }
-                        }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         val speedLabel = when (speed) {
                             1.5f -> "1.5×"
@@ -2398,8 +2430,7 @@ fun AudioWaveformBubbleCard(
                             fontWeight = FontWeight.Bold,
                             color = contentColor,
                             maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            softWrap = false
                         )
                     }
                 }

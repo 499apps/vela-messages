@@ -71,6 +71,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -297,6 +298,7 @@ fun SmallRotaryFab(
             modifier = Modifier
                 .size(54.dp)
                 .clip(CircleShape)
+                .testTag("small_rotary_fab")
                 .clickable {
                     performRotaryTick(context, view, isDetent = true)
                     onClick()
@@ -703,6 +705,7 @@ fun RotarySelectorOverlay(
                             modifier = Modifier
                                 .size(54.dp)
                                 .clip(CircleShape)
+                                .testTag("rotary_orb_${bucket.rustKey}")
                                 .semantics { contentDescription = orbLabel }
                                 .clickable {
                                     performRotaryTick(context, view, isDetent = true)
@@ -766,6 +769,7 @@ fun RotarySelectorOverlay(
                         .align(Alignment.Center)
                         .size(innerHubRadiusDp * 2)
                         .clip(CircleShape)
+                        .testTag("rotary_center_hub")
                         .clickable {
                             performRotaryTick(context, view, isDetent = true)
                             onSelectBucket(focusedBucket)
