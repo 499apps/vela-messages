@@ -170,6 +170,13 @@ fun VelaNavHost(
             modifier = Modifier.padding(innerPadding)
         ) {
             composable(Routes.INBOX) {
+                val openSettingsTab: () -> Unit = {
+                    navController.navigate(Routes.SETTINGS) {
+                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                }
                 InboxScreen(
                     activity = activity,
                     repository = repository,
@@ -178,7 +185,8 @@ fun VelaNavHost(
                     onOpenBackup = { navController.navigate(Routes.BACKUP) },
                     onOpenRcs = { navController.navigate(Routes.RCS) },
                     onOpenStarred = { navController.navigate(Routes.STARRED) },
-                    onOpenHelp = { navController.navigate(Routes.HELP) }
+                    onOpenHelp = { navController.navigate(Routes.HELP) },
+                    onOpenSettings = openSettingsTab
                 )
             }
             composable(
@@ -186,6 +194,13 @@ fun VelaNavHost(
                 arguments = listOf(navArgument("conversationId") { type = NavType.StringType })
             ) { entry ->
                 val convId = entry.arguments?.getString("conversationId").orEmpty()
+                val openSettingsTab: () -> Unit = {
+                    navController.navigate(Routes.SETTINGS) {
+                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                }
                 ThreadScreen(
                     activity = activity,
                     repository = repository,
@@ -193,6 +208,8 @@ fun VelaNavHost(
                     conversationId = convId,
                     initialAttachments = prefilledShareAttachments?.attachments.orEmpty(),
                     onConsumeInitialAttachments = { prefilledShareAttachments = null },
+                    onOpenSettings = openSettingsTab,
+                    onOpenStarred = { navController.navigate(Routes.STARRED) },
                     onBack = { navController.popBackStack() }
                 )
             }

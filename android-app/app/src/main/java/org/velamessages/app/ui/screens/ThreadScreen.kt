@@ -210,6 +210,7 @@ import org.velamessages.app.ui.components.formatShortTime
 
 private val THREAD_ROTARY_BUCKETS = listOf(
     IndexBucket.CHATS,
+    IndexBucket.STARRED,
     IndexBucket.IMAGES,
     IndexBucket.VIDEOS,
     IndexBucket.FILES,
@@ -217,7 +218,8 @@ private val THREAD_ROTARY_BUCKETS = listOf(
     IndexBucket.LINKS,
     IndexBucket.CODES,
     IndexBucket.EMAILS,
-    IndexBucket.PHONES
+    IndexBucket.PHONES,
+    IndexBucket.SETTINGS
 )
 
 private val THREAD_ROTARY_LABELS = mapOf(
@@ -305,6 +307,8 @@ fun ThreadScreen(
     conversationId: String,
     initialAttachments: List<Attachment> = emptyList(),
     onConsumeInitialAttachments: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onOpenStarred: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1291,13 +1295,20 @@ fun ThreadScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    TextButton(onClick = {
-                        activeThreadBucket = IndexBucket.CHATS
-                        threadBucketQuery = ""
-                    }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("All", maxLines = 1, softWrap = false)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (activeThreadBucket == IndexBucket.STARRED) {
+                            TextButton(onClick = onOpenStarred) {
+                                Text("All Starred", maxLines = 1, softWrap = false)
+                            }
+                        }
+                        TextButton(onClick = {
+                            activeThreadBucket = IndexBucket.CHATS
+                            threadBucketQuery = ""
+                        }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("All", maxLines = 1, softWrap = false)
+                        }
                     }
                 }
 
@@ -2485,10 +2496,15 @@ fun ThreadScreen(
         activeBucket = activeThreadBucket,
         bucketCounts = threadBucketCounts,
         onSelectBucket = { bucket ->
-            activeThreadBucket = bucket
-            threadBucketQuery = ""
-            inThreadSearchOpen = false
-            inThreadQuery = ""
+            when (bucket) {
+                IndexBucket.SETTINGS -> onOpenSettings()
+                else -> {
+                    activeThreadBucket = bucket
+                    threadBucketQuery = ""
+                    inThreadSearchOpen = false
+                    inThreadQuery = ""
+                }
+            }
         },
         onDismiss = { threadRotaryOpen = false },
         buckets = THREAD_ROTARY_BUCKETS,

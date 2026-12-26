@@ -1100,7 +1100,29 @@ class VelaRepository(
     }
 
     fun searchIndexedBucket(bucket: IndexBucket, query: String): List<IndexedEntity> {
-        if (bucket == IndexBucket.CHATS) return emptyList()
+        if (bucket == IndexBucket.CHATS || bucket == IndexBucket.SETTINGS) return emptyList()
+        if (bucket == IndexBucket.STARRED) {
+            val q = query.trim().lowercase()
+            return starredMessages()
+                .filter { (conv, msg) ->
+                    q.isEmpty() ||
+                        msg.body.lowercase().contains(q) ||
+                        conv.title.lowercase().contains(q)
+                }
+                .map { (conv, msg) ->
+                    IndexedEntity(
+                        id = "ent_star_${msg.id}",
+                        messageId = msg.id,
+                        conversationId = conv.id,
+                        conversationTitle = conv.title,
+                        bucket = IndexBucket.STARRED,
+                        value = msg.body.ifBlank { "[Attachment]" },
+                        displayLabel = "Starred · ${conv.title}",
+                        contextSnippet = msg.body.take(120),
+                        timestampMs = msg.timestamps.receivedAtMs
+                    )
+                }
+        }
         if (bucket == IndexBucket.FOLDERS) {
             val q = query.trim().lowercase()
             return _folders.value
@@ -1131,6 +1153,7 @@ class VelaRepository(
         val activeChats = _conversations.value.count { it.deletedAtMs == null && !it.isArchived && it.category != InboxCategory.SPAM }
         return mapOf(
             IndexBucket.CHATS to activeChats,
+            IndexBucket.STARRED to starredMessages().size,
             IndexBucket.FOLDERS to _folders.value.size,
             IndexBucket.IMAGES to ents.count { it.bucket == IndexBucket.IMAGES },
             IndexBucket.VIDEOS to ents.count { it.bucket == IndexBucket.VIDEOS },
@@ -1139,15 +1162,17 @@ class VelaRepository(
             IndexBucket.LINKS to ents.count { it.bucket == IndexBucket.LINKS },
             IndexBucket.CODES to ents.count { it.bucket == IndexBucket.CODES },
             IndexBucket.EMAILS to ents.count { it.bucket == IndexBucket.EMAILS },
-            IndexBucket.PHONES to ents.count { it.bucket == IndexBucket.PHONES }
+            IndexBucket.PHONES to ents.count { it.bucket == IndexBucket.PHONES },
+            IndexBucket.SETTINGS to 0
         )
     }
 
     fun conversationIndexBucketCounts(conversationId: String): Map<IndexBucket, Int> {
         val ents = _indexedEntities.value.filter { it.conversationId == conversationId }
-        val msgCount = _messagesByConversation.value[conversationId].orEmpty().size
+        val msgs = _messagesByConversation.value[conversationId].orEmpty()
         return mapOf(
-            IndexBucket.CHATS to msgCount,
+            IndexBucket.CHATS to msgs.size,
+            IndexBucket.STARRED to msgs.count { it.isStarred },
             IndexBucket.IMAGES to ents.count { it.bucket == IndexBucket.IMAGES },
             IndexBucket.VIDEOS to ents.count { it.bucket == IndexBucket.VIDEOS },
             IndexBucket.FILES to ents.count { it.bucket == IndexBucket.FILES },
@@ -1155,7 +1180,8 @@ class VelaRepository(
             IndexBucket.LINKS to ents.count { it.bucket == IndexBucket.LINKS },
             IndexBucket.CODES to ents.count { it.bucket == IndexBucket.CODES },
             IndexBucket.EMAILS to ents.count { it.bucket == IndexBucket.EMAILS },
-            IndexBucket.PHONES to ents.count { it.bucket == IndexBucket.PHONES }
+            IndexBucket.PHONES to ents.count { it.bucket == IndexBucket.PHONES },
+            IndexBucket.SETTINGS to 0
         )
     }
 
@@ -1164,7 +1190,34 @@ class VelaRepository(
         bucket: IndexBucket,
         query: String = ""
     ): List<IndexedEntity> {
-        if (bucket == IndexBucket.CHATS || bucket == IndexBucket.FOLDERS) return emptyList()
+        if (bucket == IndexBucket.CHATS || bucket == IndexBucket.FOLDERS || bucket == IndexBucket.SETTINGS) {
+            return emptyList()
+        }
+        if (bucket == IndexBucket.STARRED) {
+            val convTitle = _conversations.value.firstOrNull { it.id == conversationId }?.title ?: "Conversation"
+            val q = query.trim().lowercase()
+            return _messagesByConversation.value[conversationId].orEmpty()
+                .filter { it.isStarred }
+                .filter { m ->
+                    q.isEmpty() ||
+                        m.body.lowercase().contains(q) ||
+                        m.senderAddress.lowercase().contains(q)
+                }
+                .sortedByDescending { it.timestamps.receivedAtMs }
+                .map { m ->
+                    IndexedEntity(
+                        id = "ent_star_${m.id}",
+                        messageId = m.id,
+                        conversationId = conversationId,
+                        conversationTitle = convTitle,
+                        bucket = IndexBucket.STARRED,
+                        value = m.body.ifBlank { "[Attachment]" },
+                        displayLabel = "Starred Message",
+                        contextSnippet = m.body.take(120),
+                        timestampMs = m.timestamps.receivedAtMs
+                    )
+                }
+        }
         val scoped = _indexedEntities.value.filter { it.conversationId == conversationId }
         return bridge.rankIndexedEntities(scoped, bucket, query)
     }

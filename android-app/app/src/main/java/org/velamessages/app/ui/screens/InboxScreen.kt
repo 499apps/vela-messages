@@ -152,7 +152,8 @@ fun InboxScreen(
     onOpenBackup: () -> Unit,
     onOpenRcs: () -> Unit,
     onOpenStarred: () -> Unit = {},
-    onOpenHelp: () -> Unit = {}
+    onOpenHelp: () -> Unit = {},
+    onOpenSettings: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val allConversations by repository.conversations.collectAsState()
@@ -1303,9 +1304,15 @@ fun InboxScreen(
         activeBucket = activeBucket,
         bucketCounts = bucketCounts,
         onSelectBucket = { bucket ->
-            activeBucket = bucket
-            bucketSearchText = ""
-            searchExpanded = false
+            when (bucket) {
+                IndexBucket.STARRED -> onOpenStarred()
+                IndexBucket.SETTINGS -> onOpenSettings()
+                else -> {
+                    activeBucket = bucket
+                    bucketSearchText = ""
+                    searchExpanded = false
+                }
+            }
         },
         onDismiss = { rotaryOpen = false }
     )
@@ -1481,7 +1488,12 @@ private fun IndexedEntityCard(
                             Text("Open Folder", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    IndexBucket.CHATS -> Unit
+                    IndexBucket.STARRED -> {
+                        OutlinedButton(onClick = onOpenEntity, modifier = Modifier.fillMaxWidth()) {
+                            Text("Open Starred Message", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    IndexBucket.CHATS, IndexBucket.SETTINGS -> Unit
                 }
             }
         }

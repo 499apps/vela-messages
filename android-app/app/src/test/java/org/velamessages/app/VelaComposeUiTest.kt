@@ -884,4 +884,54 @@ class VelaComposeUiTest {
         composeRule.onNodeWithContentDescription("Back").performClick()
         assertTrue(backed)
     }
+
+    @Test
+    fun rotaryMenus_includeStarredAndSettingsInBothInboxAndThread() {
+        val repo = testRepo(seed = true)
+        val mayaMsgId = repo.messagesByConversation.value["conv_maya"].orEmpty().first().id
+        repo.toggleStarMessage("conv_maya", mayaMsgId)
+
+        assertEquals(1, repo.indexBucketCounts()[IndexBucket.STARRED])
+        assertEquals(0, repo.indexBucketCounts()[IndexBucket.SETTINGS])
+        assertEquals(1, repo.conversationIndexBucketCounts("conv_maya")[IndexBucket.STARRED])
+        assertEquals(1, repo.searchConversationIndexedBucket("conv_maya", IndexBucket.STARRED).size)
+
+        val showThread = androidx.compose.runtime.mutableStateOf(false)
+        composeRule.setContent {
+            VelaTheme(settings = repo.settings.value) {
+                if (!showThread.value) {
+                    InboxScreen(
+                        activity = null,
+                        repository = repo,
+                        onOpenThread = {},
+                        onOpenTrash = {},
+                        onOpenBackup = {},
+                        onOpenRcs = {}
+                    )
+                } else {
+                    ThreadScreen(
+                        activity = null,
+                        repository = repo,
+                        undoSendController = UndoSendController(repo),
+                        conversationId = "conv_maya",
+                        onBack = {}
+                    )
+                }
+            }
+        }
+
+        // Inbox rotary menu contains both Starred and Settings orbs
+        composeRule.onNodeWithTag("small_rotary_fab").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("rotary_orb_starred", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag("rotary_orb_settings", useUnmergedTree = true).assertExists()
+
+        // Switch to ThreadScreen and verify its rotary menu also contains both Starred and Settings orbs
+        composeRule.runOnUiThread { showThread.value = true }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("small_rotary_fab").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("rotary_orb_starred", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag("rotary_orb_settings", useUnmergedTree = true).assertExists()
+    }
 }

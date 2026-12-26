@@ -324,6 +324,7 @@ data class PassbookCard(
 
 enum class IndexBucket(val label: String, val shortLabel: String, val rustKey: String) {
     CHATS("Chats", "Chats", "chats"),
+    STARRED("Starred", "Starred", "starred"),
     FOLDERS("Folders", "Folders", "folder"),
     IMAGES("Images", "Photos", "image"),
     VIDEOS("Videos", "Videos", "video"),
@@ -332,7 +333,8 @@ enum class IndexBucket(val label: String, val shortLabel: String, val rustKey: S
     LINKS("Links", "Links", "link"),
     CODES("Codes", "Codes", "code"),
     EMAILS("Emails", "Email", "email"),
-    PHONES("Phones", "Phone", "phone")
+    PHONES("Phones", "Phone", "phone"),
+    SETTINGS("Settings", "Settings", "settings")
 }
 
 data class IndexedEntity(

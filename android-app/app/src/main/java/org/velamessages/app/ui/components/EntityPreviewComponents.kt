@@ -74,6 +74,7 @@ import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
@@ -655,7 +656,29 @@ fun EntityPreviewBanner(
             onClick = onQuickPreview,
             modifier = modifier
         )
-        IndexBucket.CHATS -> Unit
+        IndexBucket.STARRED -> Surface(
+            onClick = onQuickPreview,
+            shape = RoundedCornerShape(12.dp),
+            color = Color(0xFFF59E0B).copy(alpha = 0.14f),
+            border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.35f)),
+            modifier = modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Default.Star, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(20.dp))
+                Text(
+                    text = entity.value,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        IndexBucket.CHATS, IndexBucket.SETTINGS -> Unit
     }
 }
 
@@ -3068,7 +3091,8 @@ fun EntityQuickPreviewModal(
                 IndexBucket.EMAILS -> "Copy Email"
                 IndexBucket.PHONES -> "Copy Number"
                 IndexBucket.FOLDERS -> "Copy Folder Name"
-                IndexBucket.CHATS -> "Copy Value"
+                IndexBucket.STARRED -> "Copy Message"
+                IndexBucket.CHATS, IndexBucket.SETTINGS -> "Copy Value"
             }
 
             Box(
@@ -3199,7 +3223,18 @@ fun EntityQuickPreviewModal(
                                     conversations = folderPreviews,
                                     onClick = { onOpenInChat(entity.conversationId) }
                                 )
-                                IndexBucket.CHATS -> Unit
+                                IndexBucket.STARRED -> Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0xFFF59E0B).copy(alpha = 0.14f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = entity.value,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.padding(12.dp)
+                                    )
+                                }
+                                IndexBucket.CHATS, IndexBucket.SETTINGS -> Unit
                             }
 
                             if (entity.bucket == IndexBucket.IMAGES) {

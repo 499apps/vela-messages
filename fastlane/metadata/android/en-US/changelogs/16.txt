@@ -1,0 +1,2 @@
+• Rotary Menu Shortcuts: Added Starred Messages and Settings orbs directly to the rotary dial menu in both the main Inbox list and inside every conversation.
+• Spin to Starred to view bookmarked messages (globally from Inbox, or scoped to the current chat with a 1-tap "All Starred" link), or spin to Settings to jump straight to preferences.

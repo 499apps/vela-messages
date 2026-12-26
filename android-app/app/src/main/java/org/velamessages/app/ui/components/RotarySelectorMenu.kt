@@ -45,6 +45,8 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Pin
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -93,6 +95,7 @@ import kotlin.math.sin
 
 fun IndexBucket.icon(): ImageVector = when (this) {
     IndexBucket.CHATS -> Icons.Default.ChatBubble
+    IndexBucket.STARRED -> Icons.Default.Star
     IndexBucket.FOLDERS -> Icons.Default.Folder
     IndexBucket.IMAGES -> Icons.Default.Image
     IndexBucket.VIDEOS -> Icons.Default.Videocam
@@ -102,10 +105,12 @@ fun IndexBucket.icon(): ImageVector = when (this) {
     IndexBucket.CODES -> Icons.Default.Pin
     IndexBucket.EMAILS -> Icons.Default.Email
     IndexBucket.PHONES -> Icons.Default.Phone
+    IndexBucket.SETTINGS -> Icons.Default.Settings
 }
 
 fun IndexBucket.orbColor(): Color = when (this) {
     IndexBucket.CHATS -> Color(0xFF0EA5E9)     // Sky Blue
+    IndexBucket.STARRED -> Color(0xFFF59E0B)   // Amber Gold
     IndexBucket.FOLDERS -> Color(0xFFF97316)   // Orange
     IndexBucket.IMAGES -> Color(0xFFEAB308)    // Warm Gold
     IndexBucket.VIDEOS -> Color(0xFF06B6D4)    // Cyan
@@ -115,6 +120,7 @@ fun IndexBucket.orbColor(): Color = when (this) {
     IndexBucket.CODES -> Color(0xFFEC4899)     // Magenta
     IndexBucket.EMAILS -> Color(0xFF3B82F6)    // Cobalt Blue
     IndexBucket.PHONES -> Color(0xFF14B8A6)    // Teal
+    IndexBucket.SETTINGS -> Color(0xFF6366F1)  // Indigo
 }
 
 private enum class RotaryHapticKind {
@@ -820,7 +826,10 @@ fun RotarySelectorOverlay(
                             textAlign = TextAlign.Center
                         )
                         Text(
-                            text = if (focusedCount == 1) "1 item" else "$focusedCount items",
+                            text = when (focusedBucket) {
+                                IndexBucket.SETTINGS -> "Preferences"
+                                else -> if (focusedCount == 1) "1 item" else "$focusedCount items"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.68f),
                             maxLines = 1,
