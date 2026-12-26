@@ -1,10 +1,16 @@
 package org.velamessages.app.ui.screens
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -35,6 +41,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -44,12 +51,15 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,6 +67,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -73,6 +84,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -156,6 +168,63 @@ fun InboxScreen(
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var previewTargetEntity by remember { mutableStateOf<IndexedEntity?>(null) }
     var isDefaultSms by remember { mutableStateOf(DefaultSmsRoleManager.isDefaultSmsApp(context)) }
+    var dismissedSyncCompletedAt by remember { mutableStateOf<Long?>(null) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val importPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        if (grants[Manifest.permission.READ_SMS] == true) {
+            dismissedSyncCompletedAt = null
+            TelephonySyncWorker.startImmediate(context)
+        } else {
+            repository.updateSyncProgress(
+                org.velamessages.app.data.SyncProgress(
+                    isRunning = false,
+                    statusText = "SMS permission required",
+                    errorMessage = "Allow SMS access to import your message history.",
+                    completedAtMs = System.currentTimeMillis()
+                )
+            )
+            dismissedSyncCompletedAt = null
+        }
+    }
+
+    val startHistoryImport: () -> Unit = {
+        dismissedSyncCompletedAt = null
+        val hasReadSms = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_SMS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasReadSms) {
+            TelephonySyncWorker.startImmediate(context)
+        } else {
+            importPermLauncher.launch(
+                arrayOf(Manifest.permission.READ_SMS, Manifest.permission.READ_CONTACTS)
+            )
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isDefaultSms = DefaultSmsRoleManager.isDefaultSmsApp(context)
+                val hasSms = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.READ_SMS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasSms &&
+                    allConversations.isEmpty() &&
+                    !syncProgress.isRunning &&
+                    syncProgress.completedAtMs == null
+                ) {
+                    TelephonySyncWorker.startImmediate(context)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val copyToClipboard: (String) -> Unit = { text ->
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -209,7 +278,8 @@ fun InboxScreen(
         val nowDefault = DefaultSmsRoleManager.isDefaultSmsApp(context)
         isDefaultSms = nowDefault
         if (nowDefault) {
-            TelephonySyncWorker.enqueue(context)
+            dismissedSyncCompletedAt = null
+            TelephonySyncWorker.startImmediate(context)
         }
     }
 
@@ -458,6 +528,137 @@ fun InboxScreen(
                             }
                         }) {
                             Text("Enable")
+                        }
+                    }
+                }
+            }
+
+            // Live Import Progress / Completion / Error Banner (always visible until dismissed)
+            val showSyncCard = syncProgress.isRunning ||
+                (syncProgress.completedAtMs != null && syncProgress.completedAtMs != dismissedSyncCompletedAt)
+            if (showSyncCard && !searchExpanded) {
+                val hasError = !syncProgress.isRunning && syncProgress.errorMessage != null
+                val cardBg = when {
+                    hasError -> MaterialTheme.colorScheme.errorContainer
+                    syncProgress.isRunning -> MaterialTheme.colorScheme.primaryContainer
+                    else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                }
+                val contentTint = when {
+                    hasError -> MaterialTheme.colorScheme.onErrorContainer
+                    syncProgress.isRunning -> MaterialTheme.colorScheme.onPrimaryContainer
+                    else -> MaterialTheme.colorScheme.onSurface
+                }
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    colors = CardDefaults.cardColors(containerColor = cardBg)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            when {
+                                syncProgress.isRunning -> CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = contentTint
+                                )
+                                hasError -> Icon(
+                                    Icons.Default.Warning,
+                                    contentDescription = null,
+                                    tint = contentTint,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                else -> Icon(
+                                    Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = Color(0xFF10B981),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = when {
+                                        syncProgress.isRunning -> "Importing Messages"
+                                        hasError -> "Import Needs Attention"
+                                        syncProgress.importedCount == 0 && syncProgress.skippedDuplicates == 0 -> "No Messages Found"
+                                        else -> "Import Complete"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = contentTint,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = syncProgress.errorMessage ?: syncProgress.statusText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = contentTint.copy(alpha = 0.85f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (syncProgress.isRunning) {
+                                syncProgress.progressFraction?.let { frac ->
+                                    Text(
+                                        text = "${(frac * 100).toInt()}%",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = contentTint,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = { dismissedSyncCompletedAt = syncProgress.completedAtMs },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Dismiss import status",
+                                        tint = contentTint,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (syncProgress.isRunning) {
+                            val frac = syncProgress.progressFraction
+                            if (frac != null) {
+                                LinearProgressIndicator(
+                                    progress = { frac },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                )
+                            }
+                        } else if (hasError) {
+                            Button(
+                                onClick = startHistoryImport,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Retry Import", maxLines = 1, softWrap = false)
+                            }
                         }
                     }
                 }
@@ -743,13 +944,20 @@ fun InboxScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Button(
-                                        onClick = {
-                                            TelephonySyncWorker.enqueue(context)
-                                            Toast.makeText(context, "Importing SMS history…", Toast.LENGTH_SHORT).show()
-                                        },
+                                        enabled = !syncProgress.isRunning,
+                                        onClick = startHistoryImport,
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text("Import SMS History", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                        if (syncProgress.isRunning) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("Importing…", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                        } else {
+                                            Text("Import SMS History", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                        }
                                     }
                                     OutlinedButton(
                                         onClick = { showNewChatDialog = true },

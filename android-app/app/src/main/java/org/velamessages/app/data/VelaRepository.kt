@@ -207,7 +207,10 @@ class VelaRepository(
      * - Merges 1:1 SMS and MMS/RCS conversations using canonical phone keys and Android thread IDs.
      * - Rebuilds the offline entity index once at the end of the batch (avoids O(N^2) work).
      */
-    fun importHistoricalBatch(items: List<HistoricalMessageInput>): Pair<Int, Int> {
+    fun importHistoricalBatch(
+        items: List<HistoricalMessageInput>,
+        rebuildIndex: Boolean = true
+    ): Pair<Int, Int> {
         if (items.isEmpty()) return 0 to 0
 
         val convList = _conversations.value.toMutableList()
@@ -349,7 +352,9 @@ class VelaRepository(
         _messagesByConversation.value = msgMap.mapValues { it.value.toList() }
         if (newOtps.isNotEmpty()) _otps.update { (newOtps + it).distinctBy { o -> o.messageId } }
         if (newCards.isNotEmpty()) _passbookCards.update { (newCards + it).distinctBy { c -> passbookDedupKey(c) } }
-        rebuildEntityIndex()
+        if (rebuildIndex) {
+            rebuildEntityIndex()
+        }
         return imported to skipped
     }
 

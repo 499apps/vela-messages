@@ -1,0 +1,5 @@
+What's new in Vela Messages v1.1.1:
+• Instant streaming SMS/MMS import — newest conversations appear immediately while older history loads in the background.
+• Live progress bar with percentage, message count, completion banner, and clear permission/error retry notices in Inbox & Settings.
+• Eliminated WorkManager delay and O(N²) re-indexing lag during import.
+• Auto-detects default SMS role and starts import cleanly on app resume.

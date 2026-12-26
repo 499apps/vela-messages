@@ -18,6 +18,7 @@ import org.velamessages.app.data.SpamRule
 import org.velamessages.app.data.SpamRuleKind
 import org.velamessages.app.data.SpamTargetField
 import org.velamessages.app.data.SwipeAction
+import org.velamessages.app.data.SyncProgress
 import org.velamessages.app.data.TimestampInfo
 import org.velamessages.app.data.VelaRepository
 import org.velamessages.app.data.buildLanPairingUri
@@ -484,5 +485,41 @@ class VelaAppUnitTest {
         )
         freshRepo.importHistoricalBatch(dupBills)
         assertEquals(1, freshRepo.passbookCards.value.size)
+    }
+
+    @Test
+    fun streamingSyncProgressAndDeferredIndexRebuildWork() {
+        assertNull(SyncProgress().progressFraction)
+        assertEquals(0.5f, SyncProgress(scannedCount = 50, totalCount = 100).progressFraction!!, 0.001f)
+        assertEquals(1.0f, SyncProgress(scannedCount = 150, totalCount = 100).progressFraction!!, 0.001f)
+
+        val repo = VelaRepository(seedSampleData = false)
+        val batch = listOf(
+            HistoricalMessageInput(
+                androidMsgId = 701L,
+                androidThreadId = 55L,
+                participants = listOf("+14155558888"),
+                displayName = "Stream Contact",
+                senderAddress = "+14155558888",
+                body = "Check https://example.org/doc.pdf",
+                direction = MessageDirection.INCOMING,
+                transport = MessageTransport.SMS,
+                sentAtMs = 1_750_000_100_000L,
+                receivedAtMs = 1_750_000_100_000L,
+                simSubscriptionId = 1,
+                simSlot = 0,
+                isRead = false
+            )
+        )
+        val (imp, skp) = repo.importHistoricalBatch(batch, rebuildIndex = false)
+        assertEquals(1, imp)
+        assertEquals(0, skp)
+        // Conversation is visible immediately even before index rebuild
+        assertEquals(1, repo.conversations.value.size)
+        assertTrue(repo.indexedEntities.value.isEmpty())
+
+        // Single final index rebuild populates links immediately
+        repo.rebuildEntityIndex()
+        assertTrue(repo.searchIndexedBucket(IndexBucket.LINKS, "example.org").isNotEmpty())
     }
 }

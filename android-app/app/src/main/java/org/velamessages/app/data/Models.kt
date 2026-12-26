@@ -506,8 +506,15 @@ data class SyncProgress(
     val isRunning: Boolean = false,
     val importedCount: Int = 0,
     val skippedDuplicates: Int = 0,
-    val statusText: String = "Idle"
-)
+    val scannedCount: Int = 0,
+    val totalCount: Int = 0,
+    val statusText: String = "Idle",
+    val errorMessage: String? = null,
+    val completedAtMs: Long? = null
+) {
+    val progressFraction: Float?
+        get() = if (totalCount > 0) (scannedCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f) else null
+}
 
 data class HistoricalMessageInput(
     val androidMsgId: Long,

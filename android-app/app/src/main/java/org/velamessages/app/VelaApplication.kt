@@ -55,7 +55,7 @@ class VelaApplication : Application() {
         if (!BuildConfig.DEBUG &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
         ) {
-            TelephonySyncWorker.enqueue(this)
+            TelephonySyncWorker.startImmediate(this)
         }
     }
 }

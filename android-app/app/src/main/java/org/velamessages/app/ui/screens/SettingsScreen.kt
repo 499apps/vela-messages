@@ -20,6 +20,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -282,12 +283,34 @@ fun SettingsScreen(
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("History & Transports", fontWeight = FontWeight.Bold)
-                    Text(syncProgress.statusText, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        syncProgress.errorMessage ?: syncProgress.statusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (syncProgress.errorMessage != null) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (syncProgress.isRunning) {
+                        val frac = syncProgress.progressFraction
+                        if (frac != null) {
+                            LinearProgressIndicator(
+                                progress = { frac },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
                     Button(
                         enabled = !syncProgress.isRunning,
-                        onClick = { TelephonySyncWorker.enqueue(context) },
+                        onClick = { TelephonySyncWorker.startImmediate(context) },
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("Sync Android SMS History") }
+                    ) {
+                        Text(
+                            if (syncProgress.isRunning) "Importing Messages…" else "Sync Android SMS History",
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
