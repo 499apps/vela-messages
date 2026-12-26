@@ -38,6 +38,7 @@ import org.velamessages.app.data.VelaRepository
 import org.velamessages.app.platform.background.UndoSendController
 import org.velamessages.app.ui.components.ForwardOrSharePickerDialog
 import org.velamessages.app.ui.screens.BackupScreen
+import org.velamessages.app.ui.screens.HelpScreen
 import org.velamessages.app.ui.screens.InboxScreen
 import org.velamessages.app.ui.screens.LanSyncScreen
 import org.velamessages.app.ui.screens.PassbookScreen
@@ -59,6 +60,7 @@ object Routes {
     const val RCS = "rcs"
     const val BACKUP = "backup"
     const val STARRED = "starred"
+    const val HELP = "help"
 
     fun thread(conversationId: String) = "thread/$conversationId"
 }
@@ -175,7 +177,8 @@ fun VelaNavHost(
                     onOpenTrash = { navController.navigate(Routes.TRASH) },
                     onOpenBackup = { navController.navigate(Routes.BACKUP) },
                     onOpenRcs = { navController.navigate(Routes.RCS) },
-                    onOpenStarred = { navController.navigate(Routes.STARRED) }
+                    onOpenStarred = { navController.navigate(Routes.STARRED) },
+                    onOpenHelp = { navController.navigate(Routes.HELP) }
                 )
             }
             composable(
@@ -240,8 +243,12 @@ fun VelaNavHost(
                     onOpenRcs = { navController.navigate(Routes.RCS) },
                     onOpenBackup = { navController.navigate(Routes.BACKUP) },
                     onOpenTrash = { navController.navigate(Routes.TRASH) },
-                    onOpenStarred = { navController.navigate(Routes.STARRED) }
+                    onOpenStarred = { navController.navigate(Routes.STARRED) },
+                    onOpenHelp = { navController.navigate(Routes.HELP) }
                 )
+            }
+            composable(Routes.HELP) {
+                HelpScreen(onBack = { navController.popBackStack() })
             }
         }
     }

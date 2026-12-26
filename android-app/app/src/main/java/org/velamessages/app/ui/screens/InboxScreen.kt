@@ -42,6 +42,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.CheckCircle
@@ -150,7 +151,8 @@ fun InboxScreen(
     onOpenTrash: () -> Unit,
     onOpenBackup: () -> Unit,
     onOpenRcs: () -> Unit,
-    onOpenStarred: () -> Unit = {}
+    onOpenStarred: () -> Unit = {},
+    onOpenHelp: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val allConversations by repository.conversations.collectAsState()
@@ -512,6 +514,11 @@ fun InboxScreen(
                                 text = { Text("Trash Bin (30-day)") },
                                 leadingIcon = { Icon(Icons.Default.DeleteSweep, null) },
                                 onClick = { showMenu = false; onOpenTrash() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Help & Guide") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.HelpOutline, null) },
+                                onClick = { showMenu = false; onOpenHelp() }
                             )
                         }
                     }

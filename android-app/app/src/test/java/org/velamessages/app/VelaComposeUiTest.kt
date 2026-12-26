@@ -861,4 +861,27 @@ class VelaComposeUiTest {
         assertFalse(repo.settings.value.screenEffectsEnabled)
         assertTrue(repo.settings.value.richLinkPreviewsEnabled)
     }
+
+    @Test
+    fun helpScreen_explainsSimCodesBadgesAndFiltersBySearch() {
+        var backed = false
+        composeRule.setContent {
+            VelaTheme(settings = org.velamessages.app.data.AppSettings()) {
+                org.velamessages.app.ui.screens.HelpScreen(onBack = { backed = true })
+            }
+        }
+
+        composeRule.onNodeWithTag("help_screen").assertIsDisplayed()
+        composeRule.onNodeWithText("Badges & Codes Explained").assertIsDisplayed()
+        composeRule.onNodeWithText("S1 / S2").assertIsDisplayed()
+        composeRule.onNodeWithText("SIM Card Slot 1 / SIM Card Slot 2").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("help_search_input").performTextInput("Dropbox")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Backups, Cloud Folders & Wi-Fi Sync").assertIsDisplayed()
+        composeRule.onNodeWithText("Badges & Codes Explained").assertDoesNotExist()
+
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        assertTrue(backed)
+    }
 }

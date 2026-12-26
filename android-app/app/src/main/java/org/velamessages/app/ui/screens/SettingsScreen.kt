@@ -67,7 +67,8 @@ fun SettingsScreen(
     onOpenRcs: () -> Unit,
     onOpenBackup: () -> Unit,
     onOpenTrash: () -> Unit,
-    onOpenStarred: () -> Unit = {}
+    onOpenStarred: () -> Unit = {},
+    onOpenHelp: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val settings by repository.settings.collectAsState()
@@ -375,6 +376,14 @@ fun SettingsScreen(
                         }
                         OutlinedButton(onClick = onOpenTrash, modifier = Modifier.fillMaxWidth()) {
                             Text("Trash Bin (30-day)", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenHelp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_open_help_button")
+                        ) {
+                            Text("Help & Feature Guide", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }

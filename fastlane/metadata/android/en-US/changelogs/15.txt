@@ -1,0 +1,1 @@
+• New Help & Guide Page: Accessible from both the Inbox ⋮ menu and Settings. Searchable legend explaining SIM codes (S1 / S2), transport badges (SMS, MMS, RCS, E2EE), GIF & delayed labels, delivery ticks, Rotary Dial Indexer, gestures, emojis/GIFs, voice notes, Privacy/Vault, and Google Drive/OneDrive/Dropbox cloud backups.
