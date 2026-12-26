@@ -55,7 +55,11 @@ fun PassbookScreen(
     var selectedKind by remember { mutableStateOf<PassbookKind?>(null) }
 
     val visibleCards = remember(cards, selectedKind) {
-        cards.filter { !it.isDismissed && (selectedKind == null || it.kind == selectedKind) }
+        cards
+            .filter { !it.isDismissed && (selectedKind == null || it.kind == selectedKind) }
+            .distinctBy { c ->
+                "${c.kind.name}|${c.title.trim().lowercase()}|${c.subtitle.trim().take(36).lowercase()}|${c.occurredAtMs / 86_400_000L}"
+            }
     }
     val summary = remember(cards) { repository.monthlySpendSummary("USD") }
 

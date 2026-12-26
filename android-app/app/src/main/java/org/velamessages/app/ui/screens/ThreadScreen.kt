@@ -8,11 +8,14 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.provider.Telephony
+import android.view.HapticFeedbackConstants
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -23,6 +26,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -38,6 +42,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -55,6 +60,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Check
@@ -99,15 +105,21 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -197,6 +209,7 @@ fun ThreadScreen(
     var threadRotaryOpen by remember { mutableStateOf(false) }
     var threadBucketQuery by remember { mutableStateOf("") }
     var reactionTargetMessage by remember { mutableStateOf<Message?>(null) }
+    var replyTargetMessage by remember(conversationId) { mutableStateOf<Message?>(null) }
     var infoTargetMessage by remember { mutableStateOf<Message?>(null) }
     var showScheduleDialog by remember { mutableStateOf(false) }
     var showContactSheet by remember { mutableStateOf(false) }
@@ -531,6 +544,56 @@ fun ThreadScreen(
                         }
                     }
 
+                    replyTargetMessage?.let { rTarget ->
+                        val rSender = if (rTarget.direction == MessageDirection.OUTGOING) "You"
+                        else conversation?.title ?: rTarget.senderAddress
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(30.dp)
+                                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Replying to $rSender",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = rTarget.body.ifBlank { "[Attachment]" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { replyTargetMessage = null },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Cancel reply", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+
                     // Clean, uncluttered compose bar with 1-tap Dual-SIM toggle beside Send
                     Row(
                         modifier = Modifier
@@ -587,16 +650,19 @@ fun ThreadScreen(
                                     ?: if (attachedList.isNotEmpty()) MessageTransport.MMS
                                     else conversation?.lastTransport ?: MessageTransport.SMS
                                 val delaySecs = settings.undoSendSeconds
+                                val replyId = replyTargetMessage?.id
                                 val msg = repository.queueOutgoingMessage(
                                     conversationId = conversationId,
                                     body = text,
                                     sim = selectedSim,
                                     transport = transport,
                                     pendingUndo = delaySecs > 0,
-                                    attachments = attachedList
+                                    attachments = attachedList,
+                                    replyToMessageId = replyId
                                 )
                                 draft = ""
                                 pendingAttachment = null
+                                replyTargetMessage = null
 
                                 val destination = conversation?.participants?.firstOrNull().orEmpty()
                                 undoSendController.schedule(msg.id, conversationId, delaySecs) {
@@ -916,10 +982,79 @@ fun ThreadScreen(
                     }
                 }
 
+                val view = LocalView.current
+                val density = LocalDensity.current
+                val edgeGuardPx = with(density) { 28.dp.toPx() }
+                val triggerPx = with(density) { 48.dp.toPx() }
+                val maxDragPx = with(density) { 72.dp.toPx() }
+                val swipeOffset = remember(msg.id) { Animatable(0f) }
+                val quotedMessage = remember(msg.replyToMessageId, allMessages) {
+                    msg.replyToMessageId?.let { rid -> allMessages.firstOrNull { it.id == rid } }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = if (showDateDivider) 0.dp else if (sameSenderPrev) 2.dp else 8.dp)
+                        .pointerInput(msg.id) {
+                            var allowed = false
+                            var triggered = false
+                            detectHorizontalDragGestures(
+                                onDragStart = { start ->
+                                    allowed = start.x > edgeGuardPx
+                                    triggered = false
+                                },
+                                onDragEnd = {
+                                    if (allowed && triggered) {
+                                        replyTargetMessage = msg
+                                    }
+                                    scope.launch { swipeOffset.animateTo(0f, spring(dampingRatio = 0.72f)) }
+                                },
+                                onDragCancel = {
+                                    scope.launch { swipeOffset.animateTo(0f, spring(dampingRatio = 0.72f)) }
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    if (!allowed) return@detectHorizontalDragGestures
+                                    if (dragAmount > 0f || swipeOffset.value > 0f) {
+                                        val next = (swipeOffset.value + dragAmount).coerceIn(0f, maxDragPx)
+                                        if (next >= triggerPx && !triggered) {
+                                            triggered = true
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        }
+                                        scope.launch { swipeOffset.snapTo(next) }
+                                        change.consume()
+                                    }
+                                }
+                            )
+                        }
+                ) {
+                    if (swipeOffset.value > 4f) {
+                        val frac = (swipeOffset.value / triggerPx).coerceIn(0f, 1f)
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .padding(start = 6.dp)
+                                .size(34.dp)
+                                .alpha(frac)
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Reply,
+                                    contentDescription = "Swipe to reply",
+                                    tint = if (frac >= 1f) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = if (showDateDivider) 0.dp else if (sameSenderPrev) 2.dp else 8.dp),
+                        .offset { IntOffset(swipeOffset.value.roundToInt(), 0) },
                     horizontalAlignment = if (isOut) Alignment.End else Alignment.Start
                 ) {
                     Surface(
@@ -938,6 +1073,57 @@ fun ThreadScreen(
                             )
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)) {
+                            if (quotedMessage != null) {
+                                val qSender = if (quotedMessage.direction == MessageDirection.OUTGOING) "You"
+                                else conversation?.title ?: quotedMessage.senderAddress
+                                Surface(
+                                    color = Color.Black.copy(alpha = if (isOut) 0.22f else 0.14f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 6.dp)
+                                        .clickable {
+                                            val qIdx = visibleMessages.indexOfFirst { it.id == quotedMessage.id }
+                                            if (qIdx >= 0) {
+                                                scope.launch { listState.animateScrollToItem(qIdx) }
+                                            }
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(3.dp)
+                                                .height(26.dp)
+                                                .background(
+                                                    if (isOut) Color.White.copy(alpha = 0.85f)
+                                                    else MaterialTheme.colorScheme.primary,
+                                                    RoundedCornerShape(2.dp)
+                                                )
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = qSender,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isOut) Color.White else MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = quotedMessage.body.ifBlank { "[Attachment]" },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = textColor.copy(alpha = 0.82f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             if (msg.attachments.isNotEmpty()) {
                                 MediaCarouselRow(
                                     attachments = msg.attachments,
@@ -1090,6 +1276,7 @@ fun ThreadScreen(
                         }
                     }
                 }
+                }
             }
         }
         }
@@ -1173,6 +1360,12 @@ fun ThreadScreen(
                 }
             },
             confirmButton = {
+                TextButton(onClick = {
+                    replyTargetMessage = target
+                    reactionTargetMessage = null
+                }) { Text("Reply") }
+            },
+            dismissButton = {
                 TextButton(onClick = {
                     infoTargetMessage = target
                     reactionTargetMessage = null
@@ -1272,19 +1465,17 @@ fun ThreadScreen(
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 132.dp)
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Box(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                            SelectionContainer {
-                                Text(
-                                    text = target.body,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    textAlign = TextAlign.Start,
-                                    modifier = Modifier.padding(12.dp)
-                                )
-                            }
+                        SelectionContainer {
+                            Text(
+                                text = target.body,
+                                style = MaterialTheme.typography.bodyMedium,
+                                textAlign = TextAlign.Start,
+                                maxLines = 6,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(12.dp)
+                            )
                         }
                     }
 
@@ -1393,6 +1584,17 @@ fun ThreadScreen(
                             Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(8.dp))
                             Text("Copy Message Text", maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                replyTargetMessage = target
+                                infoTargetMessage = null
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Reply to Message", maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(
                             onClick = {

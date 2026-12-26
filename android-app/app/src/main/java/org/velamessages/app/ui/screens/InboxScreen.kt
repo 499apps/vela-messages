@@ -227,6 +227,9 @@ fun InboxScreen(
         }
     }
 
+    val isScrollingInbox by remember {
+        derivedStateOf { inboxListState.isScrollInProgress }
+    }
     val showScrollToTop by remember(activeBucket) {
         derivedStateOf {
             if (activeBucket == IndexBucket.CHATS) {
@@ -403,7 +406,11 @@ fun InboxScreen(
                         showActivePill = false
                     )
                 }
-                if (!rotaryOpen && activeBucket == IndexBucket.CHATS) {
+                AnimatedVisibility(
+                    visible = !rotaryOpen && activeBucket == IndexBucket.CHATS && !isScrollingInbox,
+                    enter = fadeIn() + scaleIn(),
+                    exit = fadeOut() + scaleOut()
+                ) {
                     FloatingActionButton(onClick = { showNewChatDialog = true }) {
                         Icon(Icons.Default.Add, contentDescription = "New message")
                     }
@@ -763,6 +770,7 @@ fun InboxScreen(
                             SwipeableConversationRow(
                                 conversation = conv,
                                 sims = sims,
+                                compact = settings.compactInbox,
                                 swipeLeftAction = settings.swipeLeftAction,
                                 swipeRightAction = settings.swipeRightAction,
                                 onSwipe = { action -> handleSwipeWithUndo(conv, action) },
@@ -796,6 +804,7 @@ fun InboxScreen(
                             SwipeableConversationRow(
                                 conversation = conv,
                                 sims = sims,
+                                compact = settings.compactInbox,
                                 swipeLeftAction = settings.swipeLeftAction,
                                 swipeRightAction = settings.swipeRightAction,
                                 onSwipe = { action -> handleSwipeWithUndo(conv, action) },
@@ -1110,6 +1119,7 @@ private fun IndexedEntityCard(
 private fun SwipeableConversationRow(
     conversation: Conversation,
     sims: List<SimInfo>,
+    compact: Boolean = false,
     swipeLeftAction: SwipeAction,
     swipeRightAction: SwipeAction,
     onSwipe: (SwipeAction) -> Unit,
@@ -1167,10 +1177,14 @@ private fun SwipeableConversationRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = if (compact) 7.dp else 11.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AvatarBadge(title = conversation.title, seed = conversation.id.hashCode())
+                AvatarBadge(
+                    title = conversation.title,
+                    seed = conversation.id.hashCode(),
+                    size = if (compact) 40.dp else 46.dp
+                )
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Row(

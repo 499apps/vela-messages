@@ -218,7 +218,19 @@ object SeedData {
                     timestamps = TimestampInfo(sentAtMs = now - 8 * min, receivedAtMs = now - 8 * min),
                     simSubscriptionId = 1,
                     simSlot = 0,
-                    isRead = false
+                    isRead = false,
+                    replyToMessageId = "m_maya_2",
+                    attachments = listOf(
+                        Attachment(
+                            id = "att_audio_1",
+                            messageId = "m_maya_3",
+                            mimeType = "audio/mp4",
+                            fileName = "voice_note_ramen.m4a",
+                            localUri = "content://media/vela/voice_note_ramen.m4a",
+                            byteSize = 68_400L,
+                            durationMs = 18_000L
+                        )
+                    )
                 )
             ),
             "conv_david" to listOf(

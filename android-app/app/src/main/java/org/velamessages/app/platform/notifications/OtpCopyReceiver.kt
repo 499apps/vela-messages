@@ -20,7 +20,7 @@ class OtpCopyReceiver : BroadcastReceiver() {
 
         val repo = (context.applicationContext as? VelaApplication)?.repository
         repo?.markOtpCopied(code)
-        if (convId != null) {
+        if (convId != null && repo?.settings?.value?.otpCopyAutoMarkRead != false) {
             repo?.markConversationRead(convId)
         }
         if (notifId != -1) {

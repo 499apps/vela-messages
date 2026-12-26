@@ -463,7 +463,9 @@ data class AppSettings(
     val webDavUrl: String = "",
     val webDavUsername: String = "",
     val webDavAutoSync: Boolean = false,
-    val threadNewestFirst: Boolean = false
+    val threadNewestFirst: Boolean = false,
+    val compactInbox: Boolean = false,
+    val otpCopyAutoMarkRead: Boolean = true
 )
 
 data class PendingUndoMessage(

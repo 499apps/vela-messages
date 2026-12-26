@@ -6,6 +6,7 @@ import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -52,6 +53,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
@@ -67,6 +69,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -100,6 +104,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.velamessages.app.data.Attachment
 import org.velamessages.app.data.Conversation
@@ -291,6 +296,7 @@ fun isRealLocalUri(uriString: String?): Boolean {
 
 private val PREVIEW_IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp", "gif", "heic", "heif")
 private val PREVIEW_VIDEO_EXTS = setOf("mp4", "mov", "webm", "mkv", "3gp", "m4v", "avi")
+private val PREVIEW_AUDIO_EXTS = setOf("mp3", "m4a", "ogg", "opus", "wav", "amr", "aac")
 
 fun isImageAttachment(fileName: String, mimeType: String?): Boolean {
     val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
@@ -301,6 +307,12 @@ fun isVideoAttachment(fileName: String, mimeType: String?): Boolean {
     if (isImageAttachment(fileName, mimeType)) return false
     val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
     return mimeType?.lowercase(Locale.ROOT)?.startsWith("video/") == true || ext in PREVIEW_VIDEO_EXTS
+}
+
+fun isAudioAttachment(fileName: String, mimeType: String?): Boolean {
+    if (isImageAttachment(fileName, mimeType) || isVideoAttachment(fileName, mimeType)) return false
+    val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    return mimeType?.lowercase(Locale.ROOT)?.startsWith("audio/") == true || ext in PREVIEW_AUDIO_EXTS
 }
 
 fun formatDurationMs(durationMs: Long?): String {
@@ -2042,10 +2054,11 @@ fun MediaCarouselRow(
                 ?: att.localUri.substringAfterLast('/').ifBlank { "attachment" }
             val isImg = isImageAttachment(fileName, att.mimeType)
             val isVid = isVideoAttachment(fileName, att.mimeType)
+            val isAud = isAudioAttachment(fileName, att.mimeType)
 
             Box(
                 modifier = Modifier
-                    .size(width = 224.dp, height = 164.dp)
+                    .size(width = 212.dp, height = 160.dp)
                     .clip(RoundedCornerShape(14.dp))
             ) {
                 when {
@@ -2055,7 +2068,7 @@ fun MediaCarouselRow(
                         byteSize = att.byteSize,
                         width = att.width,
                         height = att.height,
-                        heightDp = 164.dp,
+                        heightDp = 160.dp,
                         showPreviewPill = false,
                         onClick = { onAttachmentClick(att) },
                         modifier = Modifier.fillMaxSize()
@@ -2065,9 +2078,15 @@ fun MediaCarouselRow(
                         uri = att.localUri,
                         byteSize = att.byteSize,
                         durationMs = att.durationMs,
-                        heightDp = 164.dp,
+                        heightDp = 160.dp,
                         showPreviewPill = false,
                         onClick = { onAttachmentClick(att) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    isAud -> AudioWaveformBubbleCard(
+                        fileName = fileName,
+                        uri = att.localUri,
+                        durationMs = att.durationMs,
                         modifier = Modifier.fillMaxSize()
                     )
                     else -> CarouselFileCard(
@@ -2197,6 +2216,198 @@ fun EntityMediaCarouselRow(
     }
 }
 
+/**
+ * Scrubbable voice-note / audio waveform bubble card with `1x / 1.5x / 2x` speed toggle.
+ * Uses Android `MediaPlayer` for real local URIs and a deterministic local playback timer for demo URIs.
+ */
+@Composable
+fun AudioWaveformBubbleCard(
+    fileName: String,
+    uri: String?,
+    durationMs: Long?,
+    modifier: Modifier = Modifier,
+    accentColor: Color = Color(0xFF38BDF8),
+    contentColor: Color = Color.White
+) {
+    val context = LocalContext.current
+    val isReal = remember(uri) { isRealLocalUri(uri) }
+    val totalMs = remember(durationMs) { (durationMs ?: 18_000L).coerceAtLeast(1_000L) }
+    val barCount = 28
+    val bars = remember(fileName) {
+        val seed = abs(fileName.hashCode())
+        List(barCount) { idx ->
+            val v = ((seed + idx * 37 + (idx * idx) * 11) % 100) / 100f
+            (0.24f + 0.72f * v).coerceIn(0.22f, 0.96f)
+        }
+    }
+
+    var isPlaying by remember(uri) { mutableStateOf(false) }
+    var progress by remember(uri) { mutableFloatStateOf(0f) }
+    var speed by remember(uri) { mutableFloatStateOf(1f) }
+    var actualDurationMs by remember(uri, totalMs) { mutableStateOf(totalMs) }
+
+    val mediaPlayer = remember(uri, isReal) {
+        if (!isReal || uri.isNullOrBlank()) null
+        else runCatching {
+            MediaPlayer().apply {
+                setDataSource(context, Uri.parse(uri))
+                prepare()
+                actualDurationMs = duration.toLong().coerceAtLeast(1_000L)
+                setOnCompletionListener {
+                    isPlaying = false
+                    progress = 0f
+                }
+            }
+        }.getOrNull()
+    }
+
+    DisposableEffect(mediaPlayer) {
+        onDispose {
+            runCatching {
+                if (mediaPlayer?.isPlaying == true) mediaPlayer.stop()
+                mediaPlayer?.release()
+            }
+        }
+    }
+
+    LaunchedEffect(isPlaying, speed, mediaPlayer) {
+        if (mediaPlayer != null) {
+            runCatching {
+                if (isPlaying) {
+                    mediaPlayer.playbackParams = mediaPlayer.playbackParams.setSpeed(speed)
+                    mediaPlayer.start()
+                    while (isPlaying && mediaPlayer.isPlaying) {
+                        val dur = mediaPlayer.duration.coerceAtLeast(1)
+                        progress = (mediaPlayer.currentPosition.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                        delay(80L)
+                    }
+                } else if (mediaPlayer.isPlaying) {
+                    mediaPlayer.pause()
+                }
+            }
+        } else if (isPlaying) {
+            while (isPlaying) {
+                delay(80L)
+                val next = progress + (80f * speed) / actualDurationMs.toFloat()
+                if (next >= 1f) {
+                    progress = 0f
+                    isPlaying = false
+                } else {
+                    progress = next
+                }
+            }
+        }
+    }
+
+    Surface(
+        color = Color.Black.copy(alpha = 0.24f),
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = accentColor,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clickable { isPlaying = !isPlaying }
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause voice message" else "Play voice message",
+                        tint = Color(0xFF06283D),
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(26.dp)
+                        .pointerInput(actualDurationMs, mediaPlayer) {
+                            detectTapGestures { offset ->
+                                val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                progress = frac
+                                if (mediaPlayer != null) {
+                                    runCatching {
+                                        mediaPlayer.seekTo((frac * mediaPlayer.duration).toInt())
+                                    }
+                                }
+                            }
+                        }
+                ) {
+                    val slotW = size.width / barCount.toFloat()
+                    val barW = (slotW * 0.56f).coerceAtLeast(2.dp.toPx())
+                    bars.forEachIndexed { idx, amp ->
+                        val frac = idx.toFloat() / barCount.toFloat()
+                        val barH = size.height * amp
+                        val yTop = (size.height - barH) / 2f
+                        val active = frac <= progress
+                        drawRoundRect(
+                            color = if (active) accentColor else contentColor.copy(alpha = 0.35f),
+                            topLeft = Offset(idx * slotW + (slotW - barW) / 2f, yTop),
+                            size = Size(barW, barH),
+                            cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val curMs = (progress * actualDurationMs).toLong()
+                    Text(
+                        text = "${formatDurationMs(curMs).ifEmpty { "0:00" }} / ${formatDurationMs(actualDurationMs).ifEmpty { "0:01" }}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = contentColor.copy(alpha = 0.80f),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Surface(
+                        color = contentColor.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.clickable {
+                            speed = when (speed) {
+                                1f -> 1.5f
+                                1.5f -> 2f
+                                else -> 1f
+                            }
+                        }
+                    ) {
+                        val speedLabel = when (speed) {
+                            1.5f -> "1.5×"
+                            2f -> "2×"
+                            else -> "1×"
+                        }
+                        Text(
+                            text = speedLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = contentColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun AttachmentBubblePreview(
     attachment: Attachment,
@@ -2207,6 +2418,7 @@ fun AttachmentBubblePreview(
         ?: attachment.localUri.substringAfterLast('/').ifBlank { "attachment" }
     val isImage = isImageAttachment(fileName, attachment.mimeType)
     val isVideo = isVideoAttachment(fileName, attachment.mimeType)
+    val isAudio = isAudioAttachment(fileName, attachment.mimeType)
 
     if (isImage) {
         PhotoPreviewBanner(
@@ -2229,6 +2441,13 @@ fun AttachmentBubblePreview(
             heightDp = 156.dp,
             showPreviewPill = true,
             onClick = onClick,
+            modifier = modifier
+        )
+    } else if (isAudio) {
+        AudioWaveformBubbleCard(
+            fileName = fileName,
+            uri = attachment.localUri,
+            durationMs = attachment.durationMs,
             modifier = modifier
         )
     } else {

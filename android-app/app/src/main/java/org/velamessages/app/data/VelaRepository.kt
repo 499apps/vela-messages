@@ -348,7 +348,7 @@ class VelaRepository(
         _conversations.value = convList
         _messagesByConversation.value = msgMap.mapValues { it.value.toList() }
         if (newOtps.isNotEmpty()) _otps.update { (newOtps + it).distinctBy { o -> o.messageId } }
-        if (newCards.isNotEmpty()) _passbookCards.update { (newCards + it).distinctBy { c -> c.messageId } }
+        if (newCards.isNotEmpty()) _passbookCards.update { (newCards + it).distinctBy { c -> passbookDedupKey(c) } }
         rebuildEntityIndex()
         return imported to skipped
     }
@@ -600,7 +600,7 @@ class VelaRepository(
 
         val card = bridge.extractPassbookCard(senderAddress, body, msg.id, conv.id, sentAtMs)
         if (card != null) {
-            _passbookCards.update { listOf(card) + it }
+            _passbookCards.update { (listOf(card) + it).distinctBy { c -> passbookDedupKey(c) } }
         }
 
         rebuildEntityIndex()
@@ -613,7 +613,8 @@ class VelaRepository(
         sim: SimInfo?,
         transport: MessageTransport,
         pendingUndo: Boolean,
-        attachments: List<Attachment> = emptyList()
+        attachments: List<Attachment> = emptyList(),
+        replyToMessageId: String? = null
     ): Message {
         val conv = _conversations.value.first { it.id == conversationId }
         val now = System.currentTimeMillis()
@@ -629,6 +630,7 @@ class VelaRepository(
             simSubscriptionId = sim?.subscriptionId,
             simSlot = sim?.slotIndex,
             isRead = true,
+            replyToMessageId = replyToMessageId,
             attachments = attachments
         )
 
@@ -1015,7 +1017,9 @@ class VelaRepository(
             webDavUrl = p.getString("webdav_url", "").orEmpty(),
             webDavUsername = p.getString("webdav_user", "").orEmpty(),
             webDavAutoSync = p.getBoolean("webdav_auto", false),
-            threadNewestFirst = p.getBoolean("thread_newest_first", false)
+            threadNewestFirst = p.getBoolean("thread_newest_first", false),
+            compactInbox = p.getBoolean("compact_inbox", false),
+            otpCopyAutoMarkRead = p.getBoolean("otp_copy_auto_mark_read", true)
         )
     }
 
@@ -1041,9 +1045,14 @@ class VelaRepository(
             putString("webdav_user", s.webDavUsername)
             putBoolean("webdav_auto", s.webDavAutoSync)
             putBoolean("thread_newest_first", s.threadNewestFirst)
+            putBoolean("compact_inbox", s.compactInbox)
+            putBoolean("otp_copy_auto_mark_read", s.otpCopyAutoMarkRead)
             apply()
         }
     }
+
+    private fun passbookDedupKey(c: PassbookCard): String =
+        "${c.kind.name}|${c.title.trim().lowercase()}|${c.subtitle.trim().take(36).lowercase()}|${c.occurredAtMs / 86_400_000L}"
 
     companion object {
         private val URL_REGEX = Regex("https?://\\S+|www\\.\\S+", RegexOption.IGNORE_CASE)

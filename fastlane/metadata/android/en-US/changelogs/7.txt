@@ -1,0 +1,6 @@
+What's new in Vela Messages v1.1.0:
+• Edge-safe horizontal Swipe-to-Reply with haptic tick & quoted reply bubbles (tap to jump to original).
+• Scrubbable voice-note waveform player with 1x / 1.5x / 2x playback speed toggle.
+• Compact Inbox density option & scroll-aware FABs for clearer reading.
+• Passbook duplicate-bill deduplication & Auto-Mark-Read toggle for OTP copy notifications.
+• Polished Media Preview & Message Details drawer text spacing.

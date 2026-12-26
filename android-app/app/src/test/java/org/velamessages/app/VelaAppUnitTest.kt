@@ -28,6 +28,7 @@ import org.velamessages.app.ui.components.extractAddressPreviewMeta
 import org.velamessages.app.ui.components.extractLinkPreviewMeta
 import org.velamessages.app.ui.components.fileExtensionBadge
 import org.velamessages.app.ui.components.formatByteSize
+import org.velamessages.app.ui.components.isAudioAttachment
 import org.velamessages.app.ui.components.isRealLocalUri
 
 class VelaAppUnitTest {
@@ -415,5 +416,73 @@ class VelaAppUnitTest {
         val firstId = repo.quarantine.value.first().message.id
         repo.deleteQuarantinedItem(firstId)
         assertFalse(repo.quarantine.value.any { it.message.id == firstId })
+    }
+
+    @Test
+    fun v110SwipeReplyAudioPassbookDedupAndSettingsWork() {
+        val repo = VelaRepository(seedSampleData = true)
+
+        // New persisted settings defaults & toggles
+        assertFalse(repo.settings.value.compactInbox)
+        assertTrue(repo.settings.value.otpCopyAutoMarkRead)
+        repo.updateSettings { it.copy(compactInbox = true, otpCopyAutoMarkRead = false) }
+        assertTrue(repo.settings.value.compactInbox)
+        assertFalse(repo.settings.value.otpCopyAutoMarkRead)
+
+        // Quoted reply linkage preserved on outgoing send
+        val replyMsg = repo.queueOutgoingMessage(
+            conversationId = "conv_maya",
+            body = "Sounds great, see you there!",
+            sim = repo.sims.value.first(),
+            transport = MessageTransport.RCS_MLS_PEER,
+            pendingUndo = false,
+            replyToMessageId = "m_maya_3"
+        )
+        assertEquals("m_maya_3", replyMsg.replyToMessageId)
+
+        // Audio attachment detection
+        assertTrue(isAudioAttachment("voice_note.m4a", "audio/mp4"))
+        assertTrue(isAudioAttachment("clip.opus", null))
+        assertTrue(isAudioAttachment("voicemail.mp3", "application/octet-stream"))
+        assertFalse(isAudioAttachment("ramen.jpg", "image/jpeg"))
+        assertFalse(isAudioAttachment("demo.mp4", "video/mp4"))
+
+        // Duplicate same-day Bill Due SMS entries are deduplicated in Passbook
+        val freshRepo = VelaRepository(seedSampleData = false)
+        val sameDayMs = 1_750_000_000_000L
+        val dupBills = listOf(
+            HistoricalMessageInput(
+                androidMsgId = 901L,
+                androidThreadId = 42L,
+                participants = listOf("+18005551212"),
+                displayName = "Water Co",
+                senderAddress = "+18005551212",
+                body = "Your bill due is \$67.65 for acct 1234",
+                direction = MessageDirection.INCOMING,
+                transport = MessageTransport.SMS,
+                sentAtMs = sameDayMs,
+                receivedAtMs = sameDayMs,
+                simSubscriptionId = 1,
+                simSlot = 0,
+                isRead = true
+            ),
+            HistoricalMessageInput(
+                androidMsgId = 902L,
+                androidThreadId = 42L,
+                participants = listOf("+18005551212"),
+                displayName = "Water Co",
+                senderAddress = "+18005551212",
+                body = "Your bill due is \$67.65 for acct 1234",
+                direction = MessageDirection.INCOMING,
+                transport = MessageTransport.SMS,
+                sentAtMs = sameDayMs + 60_000L,
+                receivedAtMs = sameDayMs + 60_000L,
+                simSubscriptionId = 1,
+                simSlot = 0,
+                isRead = true
+            )
+        )
+        freshRepo.importHistoricalBatch(dupBills)
+        assertEquals(1, freshRepo.passbookCards.value.size)
     }
 }

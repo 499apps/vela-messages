@@ -83,7 +83,7 @@ fun SettingsScreen(
                     Column {
                         Text("Appearance", fontWeight = FontWeight.Bold)
                         Text(
-                            "${settings.themeMode.label} · ${settings.fontChoice.label} · ${"%.2fx".format(settings.fontScale)}",
+                            "${settings.themeMode.label} · ${if (settings.compactInbox) "Compact" else "Comfortable"} · ${settings.fontChoice.label} · ${"%.2fx".format(settings.fontScale)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -114,6 +114,12 @@ fun SettingsScreen(
                             onToggle = { repository.updateSettings { s -> s.copy(dynamicColor = it) } }
                         )
                     }
+                    ToggleRow(
+                        label = "Compact Inbox Density",
+                        subtitle = "Show more conversations per screen",
+                        checked = settings.compactInbox,
+                        onToggle = { repository.updateSettings { s -> s.copy(compactInbox = it) } }
+                    )
                     Text("Font Family", style = MaterialTheme.typography.labelMedium)
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         FontChoice.entries.chunked(2).forEach { pair ->
@@ -209,6 +215,12 @@ fun SettingsScreen(
                             )
                         }
                     }
+                    ToggleRow(
+                        label = "Auto-Mark Read on OTP Copy",
+                        subtitle = "Marks OTP thread read when tapping Copy in notifications",
+                        checked = settings.otpCopyAutoMarkRead,
+                        onToggle = { repository.updateSettings { s -> s.copy(otpCopyAutoMarkRead = it) } }
+                    )
                     Text("MMS Image Compression Cap: ${settings.mmsCompressionCapKb} KB", style = MaterialTheme.typography.labelMedium)
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
