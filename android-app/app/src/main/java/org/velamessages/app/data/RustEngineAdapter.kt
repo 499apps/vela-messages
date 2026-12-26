@@ -396,7 +396,7 @@ class RustEngineAdapter : VelaCoreBridge {
                     conversationId = conversationId,
                     kind = PassbookKind.BILL_DUE,
                     title = "Bill Due · $sender",
-                    subtitle = body.take(80),
+                    subtitle = body.trim().replace("\n", " ").take(140),
                     payload = PassbookPayload.BillDue(
                         provider = sender,
                         amount = amountMatch?.groupValues?.get(2)?.replace(",", "")?.toDoubleOrNull(),

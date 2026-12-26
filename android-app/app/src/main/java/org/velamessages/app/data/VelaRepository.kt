@@ -901,6 +901,10 @@ class VelaRepository(
         }
     }
 
+    fun deleteQuarantinedItem(messageId: String) {
+        _quarantine.update { list -> list.filter { it.message.id != messageId } }
+    }
+
     fun notSpamAndWhitelist(item: QuarantinedItem) {
         val norm = normalizeAddress(item.message.senderAddress)
         _whitelist.update { it + norm }

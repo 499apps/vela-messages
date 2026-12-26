@@ -41,6 +41,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.velamessages.app.data.SpamPresetPack
@@ -103,19 +105,32 @@ fun SpamScreen(repository: VelaRepository) {
                                 Text(item.message.body, style = MaterialTheme.typography.bodyMedium)
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    "Rule: ${item.verdict.matchedRuleName ?: "Unknown"}",
+                                    "Blocked by: ${item.verdict.matchedRuleName ?: "Spam Filter"}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.error
                                 )
-                                item.verdict.reason?.let {
-                                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
                                 Spacer(Modifier.height(8.dp))
-                                OutlinedButton(
-                                    onClick = { repository.notSpamAndWhitelist(item) },
-                                    modifier = Modifier.fillMaxWidth()
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text("Not Spam & Whitelist", maxLines = 1, softWrap = false)
+                                    OutlinedButton(
+                                        onClick = { repository.notSpamAndWhitelist(item) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Not Spam & Whitelist", maxLines = 1, softWrap = false)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { repository.deleteQuarantinedItem(item.message.id) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            "Delete Permanently",
+                                            color = MaterialTheme.colorScheme.error,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -153,7 +168,8 @@ fun SpamScreen(repository: VelaRepository) {
                                 }
                                 Switch(
                                     checked = enabled,
-                                    onCheckedChange = { repository.toggleSpamPresetPack(pack, it) }
+                                    onCheckedChange = { repository.toggleSpamPresetPack(pack, it) },
+                                    modifier = Modifier.semantics { contentDescription = "Toggle ${pack.label} pack" }
                                 )
                             }
                         }
@@ -181,7 +197,8 @@ fun SpamScreen(repository: VelaRepository) {
                                 }
                                 Switch(
                                     checked = rule.enabled,
-                                    onCheckedChange = { repository.toggleSpamRule(rule.id) }
+                                    onCheckedChange = { repository.toggleSpamRule(rule.id) },
+                                    modifier = Modifier.semantics { contentDescription = "Toggle ${rule.name}" }
                                 )
                                 IconButton(onClick = { repository.deleteSpamRule(rule.id) }) {
                                     Icon(Icons.Default.Delete, contentDescription = "Delete rule")

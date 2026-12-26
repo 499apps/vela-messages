@@ -407,4 +407,13 @@ class VelaAppUnitTest {
         val mayaVids = repo.searchConversationIndexedBucket("conv_maya", IndexBucket.VIDEOS)
         assertTrue(mayaVids.isEmpty())
     }
+
+    @Test
+    fun deleteQuarantinedItemRemovesItem() {
+        val repo = VelaRepository(seedSampleData = true)
+        assertTrue(repo.quarantine.value.isNotEmpty())
+        val firstId = repo.quarantine.value.first().message.id
+        repo.deleteQuarantinedItem(firstId)
+        assertFalse(repo.quarantine.value.any { it.message.id == firstId })
+    }
 }

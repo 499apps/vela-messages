@@ -71,6 +71,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -249,7 +251,8 @@ fun SmallRotaryFab(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     buckets: List<IndexBucket> = IndexBucket.entries,
-    labelOverrides: Map<IndexBucket, String> = emptyMap()
+    labelOverrides: Map<IndexBucket, String> = emptyMap(),
+    showActivePill: Boolean = true
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -260,7 +263,7 @@ fun SmallRotaryFab(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        if (activeBucket != IndexBucket.CHATS) {
+        if (showActivePill && activeBucket != IndexBucket.CHATS) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = activeBucket.orbColor().copy(alpha = 0.92f),
@@ -394,6 +397,7 @@ fun RotarySelectorOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.44f))
+                .semantics { contentDescription = "Close rotary menu" }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -697,9 +701,9 @@ fun RotarySelectorOverlay(
 
                         Box(
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(54.dp)
                                 .clip(CircleShape)
-                                .background(bucket.orbColor())
+                                .semantics { contentDescription = orbLabel }
                                 .clickable {
                                     performRotaryTick(context, view, isDetent = true)
                                     if (isFocused) {
@@ -719,12 +723,20 @@ fun RotarySelectorOverlay(
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = bucket.icon(),
-                                contentDescription = orbLabel,
-                                tint = Color.White,
-                                modifier = Modifier.size(21.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(bucket.orbColor()),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = bucket.icon(),
+                                    contentDescription = orbLabel,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
                         }
 
                         if (count > 0) {
@@ -785,7 +797,7 @@ fun RotarySelectorOverlay(
                             textAlign = TextAlign.Center
                         )
                         Text(
-                            text = "$focusedCount items",
+                            text = if (focusedCount == 1) "1 item" else "$focusedCount items",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.68f),
                             maxLines = 1,

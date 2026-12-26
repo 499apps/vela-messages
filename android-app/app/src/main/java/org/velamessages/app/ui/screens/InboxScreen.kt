@@ -32,6 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.CloudUpload
@@ -60,6 +61,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
@@ -133,6 +138,7 @@ fun InboxScreen(
     val syncProgress by repository.syncProgress.collectAsState()
     val inboxListState = rememberLazyListState()
     val bucketListState = rememberLazyListState()
+    val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
     var selectedCategory by remember { mutableStateOf<InboxCategory?>(null) }
@@ -246,8 +252,40 @@ fun InboxScreen(
         }
     }
 
+    val unreadThreadsCount = remember(allConversations) {
+        allConversations.count {
+            it.deletedAtMs == null && !it.isArchived && it.category != InboxCategory.SPAM && it.unreadCount > 0
+        }
+    }
+
+    val handleSwipeWithUndo: (Conversation, SwipeAction) -> Unit = { conv, action ->
+        if (action == SwipeAction.CALL) {
+            val phone = conv.participants.firstOrNull().orEmpty()
+            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")))
+        } else {
+            repository.applySwipeAction(conv.id, action)
+            if (action == SwipeAction.ARCHIVE || action == SwipeAction.DELETE) {
+                scope.launch {
+                    val res = snackbarHostState.showSnackbar(
+                        message = if (action == SwipeAction.ARCHIVE) "Conversation archived" else "Moved to Trash",
+                        actionLabel = "Undo",
+                        duration = SnackbarDuration.Short
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        if (action == SwipeAction.ARCHIVE) {
+                            repository.applySwipeAction(conv.id, SwipeAction.ARCHIVE)
+                        } else {
+                            repository.restoreConversation(conv.id)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -255,9 +293,12 @@ fun InboxScreen(
                         Column {
                             Text("Vela Messages", fontWeight = FontWeight.SemiBold)
                             Text(
-                                text = repository.bridge.backendName,
+                                text = if (unreadThreadsCount > 0) "$unreadThreadsCount unread · 100% private & offline"
+                                else "100% private & offline",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     } else {
@@ -358,11 +399,14 @@ fun InboxScreen(
                     SmallRotaryFab(
                         activeBucket = activeBucket,
                         bucketCounts = bucketCounts,
-                        onClick = { rotaryOpen = true }
+                        onClick = { rotaryOpen = true },
+                        showActivePill = false
                     )
                 }
-                FloatingActionButton(onClick = { showNewChatDialog = true }) {
-                    Icon(Icons.Default.Add, contentDescription = "New message")
+                if (!rotaryOpen && activeBucket == IndexBucket.CHATS) {
+                    FloatingActionButton(onClick = { showNewChatDialog = true }) {
+                        Icon(Icons.Default.Add, contentDescription = "New message")
+                    }
                 }
             }
         }
@@ -521,7 +565,9 @@ fun InboxScreen(
                             activeBucket = IndexBucket.CHATS
                             bucketSearchText = ""
                         }) {
-                            Text("← Chats", maxLines = 1, softWrap = false)
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Chats", maxLines = 1, softWrap = false)
                         }
                     }
 
@@ -537,32 +583,76 @@ fun InboxScreen(
                     LazyColumn(
                         state = bucketListState,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 180.dp),
+                        contentPadding = PaddingValues(bottom = 120.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        items(bucketResults, key = { it.id }) { entity ->
-                            val folderPreviews = remember(entity.id, allConversations) {
-                                if (entity.bucket == IndexBucket.FOLDERS) {
-                                    repository.folderPreviewConversations(entity.conversationId)
-                                } else emptyList()
-                            }
-                            IndexedEntityCard(
-                                entity = entity,
-                                folderPreviews = folderPreviews,
-                                onCopy = copyToClipboard,
-                                onQuickPreview = { previewTargetEntity = entity },
-                                onOpenEntity = {
-                                    when (entity.bucket) {
-                                        IndexBucket.FOLDERS -> {
-                                            selectedFolderId = entity.conversationId
-                                            selectedCategory = null
-                                            activeBucket = IndexBucket.CHATS
+                        if (activeBucket in setOf(IndexBucket.IMAGES, IndexBucket.VIDEOS)) {
+                            items(bucketResults.chunked(2)) { pair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    pair.forEach { ent ->
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable { previewTargetEntity = ent },
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(148.dp)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                            ) {
+                                                EntityPreviewBanner(
+                                                    entity = ent,
+                                                    onQuickPreview = { previewTargetEntity = ent },
+                                                    onCopy = copyToClipboard,
+                                                    compactTile = true,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                            Text(
+                                                text = "${ent.conversationTitle} · ${formatShortTime(ent.timestampMs)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 2.dp)
+                                            )
                                         }
-                                        else -> onOpenThread(entity.conversationId)
                                     }
-                                },
-                                onExternalAction = { launchExternalEntityAction(entity) }
-                            )
+                                    if (pair.size == 1) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        } else {
+                            items(bucketResults, key = { it.id }) { entity ->
+                                val folderPreviews = remember(entity.id, allConversations) {
+                                    if (entity.bucket == IndexBucket.FOLDERS) {
+                                        repository.folderPreviewConversations(entity.conversationId)
+                                    } else emptyList()
+                                }
+                                IndexedEntityCard(
+                                    entity = entity,
+                                    folderPreviews = folderPreviews,
+                                    onCopy = copyToClipboard,
+                                    onQuickPreview = { previewTargetEntity = entity },
+                                    onOpenEntity = {
+                                        when (entity.bucket) {
+                                            IndexBucket.FOLDERS -> {
+                                                selectedFolderId = entity.conversationId
+                                                selectedCategory = null
+                                                activeBucket = IndexBucket.CHATS
+                                            }
+                                            else -> onOpenThread(entity.conversationId)
+                                        }
+                                    },
+                                    onExternalAction = { launchExternalEntityAction(entity) }
+                                )
+                            }
                         }
                         if (bucketResults.isEmpty()) {
                             item {
@@ -617,7 +707,7 @@ fun InboxScreen(
                 LazyColumn(
                     state = inboxListState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 88.dp)
+                    contentPadding = PaddingValues(bottom = 176.dp)
                 ) {
                     if (filteredConversations.isEmpty()) {
                         item(key = "empty_inbox") {
@@ -675,14 +765,7 @@ fun InboxScreen(
                                 sims = sims,
                                 swipeLeftAction = settings.swipeLeftAction,
                                 swipeRightAction = settings.swipeRightAction,
-                                onSwipe = { action ->
-                                    if (action == SwipeAction.CALL) {
-                                        val phone = conv.participants.firstOrNull().orEmpty()
-                                        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")))
-                                    } else {
-                                        repository.applySwipeAction(conv.id, action)
-                                    }
-                                },
+                                onSwipe = { action -> handleSwipeWithUndo(conv, action) },
                                 onClick = {
                                     if (conv.isVaultLocked && !settings.vaultUnlocked) {
                                         VaultBiometricManager.authenticate(
@@ -715,14 +798,7 @@ fun InboxScreen(
                                 sims = sims,
                                 swipeLeftAction = settings.swipeLeftAction,
                                 swipeRightAction = settings.swipeRightAction,
-                                onSwipe = { action ->
-                                    if (action == SwipeAction.CALL) {
-                                        val phone = conv.participants.firstOrNull().orEmpty()
-                                        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")))
-                                    } else {
-                                        repository.applySwipeAction(conv.id, action)
-                                    }
-                                },
+                                onSwipe = { action -> handleSwipeWithUndo(conv, action) },
                                 onClick = {
                                     if (conv.isVaultLocked && !settings.vaultUnlocked) {
                                         VaultBiometricManager.authenticate(
@@ -1136,7 +1212,9 @@ private fun SwipeableConversationRow(
                         Text(
                             text = formatShortTime(conversation.lastMessageAtMs),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = if (conversation.unreadCount > 0) FontWeight.Bold else FontWeight.Normal,
+                            color = if (conversation.unreadCount > 0) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             softWrap = false
                         )

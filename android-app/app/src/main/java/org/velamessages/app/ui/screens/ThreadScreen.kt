@@ -24,6 +24,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +35,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -42,6 +45,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -98,10 +102,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import androidx.fragment.app.FragmentActivity
 import org.velamessages.app.ui.components.EntityMediaCarouselRow
 import org.velamessages.app.ui.components.EntityPreviewBanner
@@ -123,6 +133,7 @@ import org.velamessages.app.data.MessageTransport
 import org.velamessages.app.data.Recurrence
 import org.velamessages.app.data.ScheduledMessage
 import org.velamessages.app.data.SimInfo
+import org.velamessages.app.data.ThemeMode
 import org.velamessages.app.data.ThreadCustomization
 import org.velamessages.app.data.VelaRepository
 import org.velamessages.app.data.nextSimToggle
@@ -323,8 +334,8 @@ fun ThreadScreen(
         }
     }
 
-    val showScrollToTop by remember {
-        derivedStateOf { listState.firstVisibleItemIndex > 0 }
+    val showScrollToTop by remember(visibleMessages.size) {
+        derivedStateOf { visibleMessages.size > 4 && listState.firstVisibleItemIndex >= 2 }
     }
     val showScrollToBottom by remember(newestFirst, visibleMessages.size) {
         derivedStateOf {
@@ -416,16 +427,20 @@ fun ThreadScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
                                 }
-                                Text(
-                                    text = if (newestFirst) "Newest first" else "Chronological",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
+                                if (newestFirst) {
+                                    Text(
+                                        text = "· Newest ↑",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
                         }
                     }
@@ -463,7 +478,12 @@ fun ThreadScreen(
             )
         },
         bottomBar = {
-            Surface(tonalElevation = 3.dp) {
+            Surface(
+                tonalElevation = 3.dp,
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .imePadding()
+            ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     // Undo-Send countdown chip
                     if (activeUndo != null) {
@@ -515,8 +535,8 @@ fun ThreadScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.Bottom
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(onClick = { attachLauncher.launch("*/*") }) {
                             Icon(Icons.Default.AttachFile, contentDescription = "Attach")
@@ -542,6 +562,7 @@ fun ThreadScreen(
                             Surface(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(14.dp))
+                                    .semantics { contentDescription = "Switch SIM (currently SIM ${sim.slotIndex + 1})" }
                                     .clickable {
                                         selectedSim = nextSimToggle(sims, selectedSim?.subscriptionId)
                                     },
@@ -552,10 +573,10 @@ fun ThreadScreen(
                                     color = simColor,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 10.dp)
                                 )
                             }
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(6.dp))
                         }
                         IconButton(
                             enabled = draft.isNotBlank() || pendingAttachment != null,
@@ -661,7 +682,9 @@ fun ThreadScreen(
                         activeThreadBucket = IndexBucket.CHATS
                         threadBucketQuery = ""
                     }) {
-                        Text("← All", maxLines = 1, softWrap = false)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("All", maxLines = 1, softWrap = false)
                     }
                 }
 
@@ -681,7 +704,7 @@ fun ThreadScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (
-                        threadBucketResults.isNotEmpty() &&
+                        threadBucketResults.size >= 2 &&
                         activeThreadBucket in setOf(IndexBucket.IMAGES, IndexBucket.VIDEOS, IndexBucket.FILES)
                     ) {
                         item(key = "thread_media_carousel") {
@@ -820,37 +843,95 @@ fun ThreadScreen(
                 }
             }
         } else {
+        val systemDark = isSystemInDarkTheme()
+        val isDarkUi = when (settings.themeMode) {
+            ThemeMode.SYSTEM -> systemDark
+            ThemeMode.DARK -> true
+            ThemeMode.LIGHT -> false
+        }
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp)
         ) {
-            items(visibleMessages, key = { it.id }) { msg ->
+            itemsIndexed(visibleMessages, key = { _, m -> m.id }) { index, msg ->
                 val isOut = msg.direction == MessageDirection.OUTGOING
+                val prev = visibleMessages.getOrNull(index - 1)
+                val next = visibleMessages.getOrNull(index + 1)
+                val showDateDivider = prev == null || !isSameDay(prev.timestamps.sentAtMs, msg.timestamps.sentAtMs)
+                val sameSenderPrev = !showDateDivider &&
+                    prev.direction == msg.direction &&
+                    prev.senderAddress == msg.senderAddress &&
+                    kotlin.math.abs(msg.timestamps.sentAtMs - prev.timestamps.sentAtMs) < 5 * 60_000L
+                val sameSenderNext = next != null &&
+                    isSameDay(next.timestamps.sentAtMs, msg.timestamps.sentAtMs) &&
+                    next.direction == msg.direction &&
+                    next.senderAddress == msg.senderAddress &&
+                    kotlin.math.abs(next.timestamps.sentAtMs - msg.timestamps.sentAtMs) < 5 * 60_000L
+
                 val bubbleColor = when {
                     isOut && customization.bubbleOutgoingArgb != null -> Color(customization.bubbleOutgoingArgb)
                     !isOut && customization.bubbleIncomingArgb != null -> Color(customization.bubbleIncomingArgb)
-                    isOut -> MaterialTheme.colorScheme.primary
+                    isOut -> if (isDarkUi) Color(0xFF0369A1) else Color(0xFF0284C7)
                     else -> MaterialTheme.colorScheme.surfaceVariant
                 }
-                val textColor = if (isOut) MaterialTheme.colorScheme.onPrimary
-                else MaterialTheme.colorScheme.onSurface
+                val textColor = if (isOut) Color.White else MaterialTheme.colorScheme.onSurface
+
+                val bubbleEntities = remember(msg.id, indexedEntities) {
+                    val raw = indexedEntities.filter {
+                        it.messageId == msg.id && it.bucket in setOf(
+                            IndexBucket.CODES,
+                            IndexBucket.ADDRESSES,
+                            IndexBucket.LINKS,
+                            IndexBucket.PHONES
+                        )
+                    }
+                    val hasStreetAddr = raw.any { it.bucket == IndexBucket.ADDRESSES && !it.value.startsWith("http") }
+                    raw.filterNot { ent ->
+                        hasStreetAddr && (
+                            (ent.bucket == IndexBucket.ADDRESSES && ent.value.startsWith("http")) ||
+                            (ent.bucket == IndexBucket.LINKS && (ent.value.contains("maps.google.") || ent.value.contains("maps.apple.") || ent.value.contains("waze.com")))
+                        )
+                    }.take(3)
+                }
+
+                if (showDateDivider) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(
+                                text = formatDateDivider(msg.timestamps.sentAtMs),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
 
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = if (showDateDivider) 0.dp else if (sameSenderPrev) 2.dp else 8.dp),
                     horizontalAlignment = if (isOut) Alignment.End else Alignment.Start
                 ) {
                     Surface(
                         color = bubbleColor,
                         shape = RoundedCornerShape(
-                            topStart = 18.dp,
-                            topEnd = 18.dp,
-                            bottomStart = if (isOut) 18.dp else 4.dp,
-                            bottomEnd = if (isOut) 4.dp else 18.dp
+                            topStart = if (!isOut && sameSenderPrev) 6.dp else 18.dp,
+                            topEnd = if (isOut && sameSenderPrev) 6.dp else 18.dp,
+                            bottomStart = if (!isOut && !sameSenderNext) 4.dp else if (!isOut) 6.dp else 18.dp,
+                            bottomEnd = if (isOut && !sameSenderNext) 4.dp else if (isOut) 6.dp else 18.dp
                         ),
                         modifier = Modifier
-                            .widthIn(max = 310.dp)
+                            .widthIn(max = 284.dp)
                             .combinedClickable(
                                 onClick = { infoTargetMessage = msg },
                                 onLongClick = { reactionTargetMessage = msg }
@@ -922,11 +1003,11 @@ fun ThreadScreen(
                                 }
                                 if (isOut) {
                                     val (icon, tint) = when (msg.status) {
-                                        MessageStatus.DISPLAYED -> Icons.Default.DoneAll to Color(0xFF34D399)
-                                        MessageStatus.DELIVERED -> Icons.Default.DoneAll to textColor.copy(alpha = 0.85f)
-                                        MessageStatus.SENT -> Icons.Default.Check to textColor.copy(alpha = 0.85f)
-                                        MessageStatus.PENDING_DELAY -> Icons.Default.Schedule to textColor.copy(alpha = 0.85f)
-                                        else -> Icons.Default.Check to textColor.copy(alpha = 0.5f)
+                                        MessageStatus.DISPLAYED -> Icons.Default.DoneAll to Color(0xFF6EE7B7)
+                                        MessageStatus.DELIVERED -> Icons.Default.DoneAll to textColor.copy(alpha = 0.88f)
+                                        MessageStatus.SENT -> Icons.Default.Check to textColor.copy(alpha = 0.88f)
+                                        MessageStatus.PENDING_DELAY -> Icons.Default.Schedule to textColor.copy(alpha = 0.88f)
+                                        else -> Icons.Default.Check to textColor.copy(alpha = 0.55f)
                                     }
                                     Icon(icon, null, tint = tint, modifier = Modifier.size(14.dp))
                                 }
@@ -934,10 +1015,10 @@ fun ThreadScreen(
                         }
                     }
 
-                    // Inline RCS UP 2.7 / iOS Tapback reaction badges
+                    // Inline RCS UP 2.7 / iOS Tapback reaction badges hugging bubble corner
                     if (msg.reactions.isNotEmpty()) {
                         Row(
-                            modifier = Modifier.padding(top = 2.dp, start = 8.dp, end = 8.dp),
+                            modifier = Modifier.padding(top = 2.dp, start = 6.dp, end = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             msg.reactions.groupBy { it.emoji }.forEach { (emoji, list) ->
@@ -954,6 +1035,56 @@ fun ThreadScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
+                                }
+                            }
+                        }
+                    }
+
+                    // Inline smart on-device entity chips (1-tap Copy code / Maps / Link / Dial)
+                    if (bubbleEntities.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .padding(top = 4.dp)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            bubbleEntities.forEach { ent ->
+                                val chipText = when (ent.bucket) {
+                                    IndexBucket.CODES -> "Copy ${ent.value}"
+                                    IndexBucket.ADDRESSES -> if (ent.value.startsWith("http")) "Open Map" else ent.value.substringBefore(",").take(22)
+                                    IndexBucket.LINKS -> ent.displayLabel.take(22)
+                                    IndexBucket.PHONES -> ent.value
+                                    else -> ent.value.take(20)
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier.clickable {
+                                        if (ent.bucket == IndexBucket.CODES) copyToClipboard(ent.value)
+                                        else launchExternalEntityAction(ent)
+                                    }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = ent.bucket.icon(),
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = chipText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1008,7 +1139,8 @@ fun ThreadScreen(
                     bucketCounts = threadBucketCounts,
                     onClick = { threadRotaryOpen = true },
                     buckets = THREAD_ROTARY_BUCKETS,
-                    labelOverrides = THREAD_ROTARY_LABELS
+                    labelOverrides = THREAD_ROTARY_LABELS,
+                    showActivePill = false
                 )
             }
         }
@@ -1086,6 +1218,7 @@ fun ThreadScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.48f))
+                .semantics { contentDescription = "Close message details" }
                 .clickable { infoTargetMessage = null }
         )
     }
@@ -1139,15 +1272,19 @@ fun ThreadScreen(
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 132.dp)
                     ) {
-                        SelectionContainer {
-                            Text(
-                                text = target.body,
-                                style = MaterialTheme.typography.bodyMedium,
-                                textAlign = TextAlign.Start,
-                                modifier = Modifier.padding(12.dp)
-                            )
+                        Box(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                            SelectionContainer {
+                                Text(
+                                    text = target.body,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    textAlign = TextAlign.Start,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
                         }
                     }
 
@@ -1494,4 +1631,24 @@ private fun DetailField(label: String, value: String) {
             textAlign = TextAlign.Start
         )
     }
+}
+
+private fun isSameDay(aMs: Long, bMs: Long): Boolean {
+    val c1 = Calendar.getInstance().apply { timeInMillis = aMs }
+    val c2 = Calendar.getInstance().apply { timeInMillis = bMs }
+    return c1.get(Calendar.YEAR) == c2.get(Calendar.YEAR) &&
+        c1.get(Calendar.DAY_OF_YEAR) == c2.get(Calendar.DAY_OF_YEAR)
+}
+
+private fun formatDateDivider(epochMs: Long): String {
+    val now = Calendar.getInstance()
+    val target = Calendar.getInstance().apply { timeInMillis = epochMs }
+    if (now.get(Calendar.YEAR) == target.get(Calendar.YEAR) &&
+        now.get(Calendar.DAY_OF_YEAR) == target.get(Calendar.DAY_OF_YEAR)
+    ) return "Today"
+    now.add(Calendar.DAY_OF_YEAR, -1)
+    if (now.get(Calendar.YEAR) == target.get(Calendar.YEAR) &&
+        now.get(Calendar.DAY_OF_YEAR) == target.get(Calendar.DAY_OF_YEAR)
+    ) return "Yesterday"
+    return SimpleDateFormat("MMM d, yyyy", Locale.US).format(Date(epochMs))
 }

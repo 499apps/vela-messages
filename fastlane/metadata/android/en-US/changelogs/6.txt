@@ -1,0 +1,6 @@
+What's new in Vela Messages v1.0.5:
+• Complete live-device UX overhaul verified on Android hardware.
+• Fixed status-bar double inset, unified sky-blue Material 3 theme & crisp Deep Vela Blue outgoing bubbles.
+• 1-tap full-screen pinch-zoom photo lightbox, snap carousels & clean 2-col media grid.
+• Date dividers, grouped bubbles, smart 1-tap entity chips & Swipe Undo Snackbar.
+• Passbook comma-formatted totals, Spam Delete button, Settings previews & accessibility fixes.

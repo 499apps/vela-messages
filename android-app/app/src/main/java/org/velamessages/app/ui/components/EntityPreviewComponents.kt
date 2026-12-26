@@ -18,6 +18,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,6 +37,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,8 +68,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,8 +86,12 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -447,27 +458,28 @@ fun EntityPreviewBanner(
     folderPreviews: List<Conversation> = emptyList(),
     onQuickPreview: () -> Unit,
     onCopy: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compactTile: Boolean = false
 ) {
     when (entity.bucket) {
         IndexBucket.IMAGES -> PhotoPreviewBanner(
             fileName = entity.value,
             uri = entity.uri,
-            byteSize = entity.byteSize,
-            width = entity.width,
-            height = entity.height,
+            byteSize = if (compactTile) null else entity.byteSize,
+            width = if (compactTile) null else entity.width,
+            height = if (compactTile) null else entity.height,
             heightDp = 168.dp,
-            showPreviewPill = true,
+            showPreviewPill = !compactTile,
             onClick = onQuickPreview,
             modifier = modifier
         )
         IndexBucket.VIDEOS -> VideoPreviewBanner(
             fileName = entity.value,
             uri = entity.uri,
-            byteSize = entity.byteSize,
+            byteSize = if (compactTile) null else entity.byteSize,
             durationMs = null,
             heightDp = 168.dp,
-            showPreviewPill = true,
+            showPreviewPill = !compactTile,
             onClick = onQuickPreview,
             modifier = modifier
         )
@@ -1957,9 +1969,9 @@ private fun CarouselFileCard(
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = fileName,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 val meta = listOf(badge.categoryLabel, sizeText).filter { it.isNotEmpty() }.joinToString(" · ")
@@ -2018,7 +2030,10 @@ fun MediaCarouselRow(
         )
         return
     }
+    val rowState = rememberLazyListState()
     LazyRow(
+        state = rowState,
+        flingBehavior = rememberSnapFlingBehavior(lazyListState = rowState),
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -2085,7 +2100,51 @@ fun EntityMediaCarouselRow(
     modifier: Modifier = Modifier
 ) {
     if (entities.isEmpty()) return
+    if (entities.size == 1) {
+        val ent = entities.first()
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(172.dp)
+                .clip(RoundedCornerShape(14.dp))
+        ) {
+            when (ent.bucket) {
+                IndexBucket.IMAGES -> PhotoPreviewBanner(
+                    fileName = ent.value,
+                    uri = ent.uri,
+                    byteSize = ent.byteSize,
+                    width = ent.width,
+                    height = ent.height,
+                    heightDp = 172.dp,
+                    showPreviewPill = false,
+                    onClick = { onEntityClick(ent) },
+                    modifier = Modifier.fillMaxSize()
+                )
+                IndexBucket.VIDEOS -> VideoPreviewBanner(
+                    fileName = ent.value,
+                    uri = ent.uri,
+                    byteSize = ent.byteSize,
+                    durationMs = null,
+                    heightDp = 172.dp,
+                    showPreviewPill = true,
+                    onClick = { onEntityClick(ent) },
+                    modifier = Modifier.fillMaxSize()
+                )
+                else -> CarouselFileCard(
+                    fileName = ent.value,
+                    mimeType = ent.mimeType,
+                    byteSize = ent.byteSize,
+                    onClick = { onEntityClick(ent) },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+        return
+    }
+    val rowState = rememberLazyListState()
     LazyRow(
+        state = rowState,
+        flingBehavior = rememberSnapFlingBehavior(lazyListState = rowState),
         modifier = modifier.fillMaxWidth(),
         contentPadding = PaddingValues(horizontal = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -2239,12 +2298,14 @@ fun EntityQuickPreviewModal(
     onOpenInChat: (String) -> Unit,
     onExternalAction: (IndexedEntity) -> Unit
 ) {
-    BackHandler(enabled = entity != null) {
-        onDismiss()
+    var fullScreenZoomOpen by remember(entity?.id) { mutableStateOf(false) }
+
+    BackHandler(enabled = entity != null || fullScreenZoomOpen) {
+        if (fullScreenZoomOpen) fullScreenZoomOpen = false else onDismiss()
     }
 
     AnimatedVisibility(
-        visible = entity != null,
+        visible = entity != null && !fullScreenZoomOpen,
         enter = fadeIn(),
         exit = fadeOut(),
         modifier = Modifier.fillMaxSize()
@@ -2253,6 +2314,7 @@ fun EntityQuickPreviewModal(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.74f))
+                .semantics { contentDescription = "Close preview" }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -2262,16 +2324,27 @@ fun EntityQuickPreviewModal(
     }
 
     AnimatedVisibility(
-        visible = entity != null,
+        visible = entity != null && !fullScreenZoomOpen,
         enter = fadeIn() + scaleIn(initialScale = 0.92f),
         exit = fadeOut() + scaleOut(targetScale = 0.92f),
         modifier = Modifier.fillMaxSize()
     ) {
         if (entity != null) {
+            val copyLabel = when (entity.bucket) {
+                IndexBucket.IMAGES, IndexBucket.VIDEOS, IndexBucket.FILES -> "Copy File Name"
+                IndexBucket.ADDRESSES -> "Copy Address"
+                IndexBucket.LINKS -> "Copy Link"
+                IndexBucket.CODES -> "Copy Code"
+                IndexBucket.EMAILS -> "Copy Email"
+                IndexBucket.PHONES -> "Copy Number"
+                IndexBucket.FOLDERS -> "Copy Folder Name"
+                IndexBucket.CHATS -> "Copy Value"
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 20.dp, vertical = 28.dp),
+                    .padding(horizontal = 20.dp, vertical = 24.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Surface(
@@ -2281,7 +2354,7 @@ fun EntityQuickPreviewModal(
                     shadowElevation = 16.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 680.dp)
+                        .heightIn(max = 640.dp)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -2291,10 +2364,10 @@ fun EntityQuickPreviewModal(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        // 1. Fixed Header
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -2324,110 +2397,137 @@ fun EntityQuickPreviewModal(
                             }
                         }
 
-                        // Enlarged preview body
-                        when (entity.bucket) {
-                            IndexBucket.IMAGES -> PhotoPreviewBanner(
-                                fileName = entity.value,
-                                uri = entity.uri,
-                                byteSize = entity.byteSize,
-                                width = entity.width,
-                                height = entity.height,
-                                heightDp = 300.dp,
-                                showPreviewPill = false,
-                                onClick = {}
-                            )
-                            IndexBucket.VIDEOS -> VideoPreviewBanner(
-                                fileName = entity.value,
-                                uri = entity.uri,
-                                byteSize = entity.byteSize,
-                                durationMs = null,
-                                heightDp = 260.dp,
-                                showPreviewPill = true,
-                                onClick = { if (isRealLocalUri(entity.uri)) onExternalAction(entity) }
-                            )
-                            IndexBucket.FILES -> FilePreviewBanner(
-                                fileName = entity.value,
-                                uri = entity.uri,
-                                mimeType = entity.mimeType,
-                                byteSize = entity.byteSize,
-                                snippet = "",
-                                onClick = {},
-                                thumbWidthDp = 126.dp,
-                                thumbHeightDp = 164.dp
-                            )
-                            IndexBucket.ADDRESSES -> AddressMapPreviewBanner(
-                                rawValue = entity.value,
-                                heightDp = 210.dp,
-                                onClick = { onExternalAction(entity) }
-                            )
-                            IndexBucket.LINKS -> LinkPreviewBanner(
-                                url = entity.value,
-                                contextSnippet = entity.contextSnippet,
-                                onClick = { onExternalAction(entity) }
-                            )
-                            IndexBucket.CODES -> CodePreviewBanner(
-                                code = entity.value,
-                                label = entity.displayLabel,
-                                sender = entity.conversationTitle,
-                                onCopy = { onCopy(entity.value) }
-                            )
-                            IndexBucket.EMAILS -> EmailPreviewBanner(
-                                email = entity.value,
-                                sender = entity.conversationTitle,
-                                onClick = { onExternalAction(entity) }
-                            )
-                            IndexBucket.PHONES -> PhonePreviewBanner(
-                                phone = entity.value,
-                                sender = entity.conversationTitle,
-                                onClick = { onExternalAction(entity) }
-                            )
-                            IndexBucket.FOLDERS -> FolderPreviewBanner(
-                                folderName = entity.value,
-                                countLabel = entity.displayLabel,
-                                conversations = folderPreviews,
-                                onClick = { onOpenInChat(entity.conversationId) }
-                            )
-                            IndexBucket.CHATS -> Unit
+                        // 2. Scrollable Body (keeps action buttons permanently visible below!)
+                        Column(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            when (entity.bucket) {
+                                IndexBucket.IMAGES -> PhotoPreviewBanner(
+                                    fileName = entity.value,
+                                    uri = entity.uri,
+                                    byteSize = entity.byteSize,
+                                    width = entity.width,
+                                    height = entity.height,
+                                    heightDp = 210.dp,
+                                    showPreviewPill = true,
+                                    onClick = { fullScreenZoomOpen = true }
+                                )
+                                IndexBucket.VIDEOS -> VideoPreviewBanner(
+                                    fileName = entity.value,
+                                    uri = entity.uri,
+                                    byteSize = entity.byteSize,
+                                    durationMs = null,
+                                    heightDp = 220.dp,
+                                    showPreviewPill = true,
+                                    onClick = { if (isRealLocalUri(entity.uri)) onExternalAction(entity) }
+                                )
+                                IndexBucket.FILES -> FilePreviewBanner(
+                                    fileName = entity.value,
+                                    uri = entity.uri,
+                                    mimeType = entity.mimeType,
+                                    byteSize = entity.byteSize,
+                                    snippet = "",
+                                    onClick = {},
+                                    thumbWidthDp = 104.dp,
+                                    thumbHeightDp = 136.dp
+                                )
+                                IndexBucket.ADDRESSES -> AddressMapPreviewBanner(
+                                    rawValue = entity.value,
+                                    heightDp = 190.dp,
+                                    onClick = { onExternalAction(entity) }
+                                )
+                                IndexBucket.LINKS -> LinkPreviewBanner(
+                                    url = entity.value,
+                                    contextSnippet = entity.contextSnippet,
+                                    onClick = { onExternalAction(entity) }
+                                )
+                                IndexBucket.CODES -> CodePreviewBanner(
+                                    code = entity.value,
+                                    label = entity.displayLabel,
+                                    sender = entity.conversationTitle,
+                                    onCopy = { onCopy(entity.value) }
+                                )
+                                IndexBucket.EMAILS -> EmailPreviewBanner(
+                                    email = entity.value,
+                                    sender = entity.conversationTitle,
+                                    onClick = { onExternalAction(entity) }
+                                )
+                                IndexBucket.PHONES -> PhonePreviewBanner(
+                                    phone = entity.value,
+                                    sender = entity.conversationTitle,
+                                    onClick = { onExternalAction(entity) }
+                                )
+                                IndexBucket.FOLDERS -> FolderPreviewBanner(
+                                    folderName = entity.value,
+                                    countLabel = entity.displayLabel,
+                                    conversations = folderPreviews,
+                                    onClick = { onOpenInChat(entity.conversationId) }
+                                )
+                                IndexBucket.CHATS -> Unit
+                            }
+
+                            if (entity.bucket == IndexBucket.IMAGES) {
+                                Text(
+                                    text = "Tap photo to zoom full screen",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = entity.value,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val detailParts = buildList {
+                                    add(entity.conversationTitle)
+                                    add(formatExactDateTime(entity.timestampMs))
+                                    val sz = formatByteSize(entity.byteSize)
+                                    if (sz.isNotEmpty()) add(sz)
+                                    if (entity.width != null && entity.height != null) {
+                                        add("${entity.width}×${entity.height}")
+                                    }
+                                }
+                                Text(
+                                    text = detailParts.joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (entity.contextSnippet.isNotBlank()) {
+                                    Text(
+                                        text = entity.contextSnippet,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                        // Metadata details (strictly left-aligned)
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = entity.value,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            val detailParts = buildList {
-                                add(entity.conversationTitle)
-                                add(formatExactDateTime(entity.timestampMs))
-                                val sz = formatByteSize(entity.byteSize)
-                                if (sz.isNotEmpty()) add(sz)
-                                if (entity.width != null && entity.height != null) {
-                                    add("${entity.width}×${entity.height}")
-                                }
-                            }
-                            Text(
-                                text = detailParts.joinToString(" · "),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            if (entity.contextSnippet.isNotBlank()) {
-                                Text(
-                                    text = entity.contextSnippet,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        // Stacked full-width action buttons (zero wrapping)
+                        // 3. Fixed Bottom Action Bar (never clipped off-screen!)
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             when (entity.bucket) {
+                                IndexBucket.IMAGES -> {
+                                    Button(onClick = { fullScreenZoomOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                                        Icon(Icons.Default.Visibility, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Full Screen Zoom", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
                                 IndexBucket.ADDRESSES -> {
                                     Button(onClick = { onExternalAction(entity) }, modifier = Modifier.fillMaxWidth()) {
                                         Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(16.dp))
@@ -2465,7 +2565,7 @@ fun EntityQuickPreviewModal(
                                         }
                                     }
                                 }
-                                IndexBucket.IMAGES, IndexBucket.FILES -> {
+                                IndexBucket.FILES -> {
                                     if (isRealLocalUri(entity.uri)) {
                                         Button(onClick = { onExternalAction(entity) }, modifier = Modifier.fillMaxWidth()) {
                                             Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(16.dp))
@@ -2483,7 +2583,7 @@ fun EntityQuickPreviewModal(
                             ) {
                                 Icon(Icons.Default.ContentCopy, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text("Copy Value", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                Text(copyLabel, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
 
                             if (entity.conversationId.isNotBlank()) {
@@ -2502,12 +2602,113 @@ fun EntityQuickPreviewModal(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
-                            TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
-                                Text("Close", maxLines = 1, softWrap = false)
+    // True-black 1-tap full-screen pinch-zoom lightbox (double-tap toggles 1x <-> 2.5x)
+    AnimatedVisibility(
+        visible = entity != null && fullScreenZoomOpen && entity.bucket == IndexBucket.IMAGES,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        if (entity != null) {
+            var scale by remember { mutableFloatStateOf(1f) }
+            var offsetX by remember { mutableFloatStateOf(0f) }
+            var offsetY by remember { mutableFloatStateOf(0f) }
+            val realBmp = rememberLocalImageBitmap(entity.uri, maxDimensionPx = 1600)
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                if (scale > 1.2f) {
+                                    scale = 1f
+                                    offsetX = 0f
+                                    offsetY = 0f
+                                } else {
+                                    scale = 2.5f
+                                }
+                            }
+                        )
+                    }
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val nextScale = (scale * zoom).coerceIn(1f, 4f)
+                            scale = nextScale
+                            if (nextScale > 1f) {
+                                val maxX = (size.width * (nextScale - 1f)) / 2f
+                                val maxY = (size.height * (nextScale - 1f)) / 2f
+                                offsetX = (offsetX + pan.x).coerceIn(-maxX, maxX)
+                                offsetY = (offsetY + pan.y).coerceIn(-maxY, maxY)
+                            } else {
+                                offsetX = 0f
+                                offsetY = 0f
                             }
                         }
                     }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offsetX
+                            translationY = offsetY
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (realBmp != null) {
+                        Image(
+                            bitmap = realBmp,
+                            contentDescription = entity.value,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        ProceduralPhotoArtwork(
+                            fileName = entity.value,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(360.dp)
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = { fullScreenZoomOpen = false },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 40.dp, end = 16.dp)
+                        .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Close full-screen photo", tint = Color.White)
+                }
+
+                Surface(
+                    color = Color.Black.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 36.dp)
+                ) {
+                    Text(
+                        text = if (scale > 1.05f) "${String.format(Locale.US, "%.1f", scale)}× · Double-tap to reset"
+                        else "${entity.value} · Pinch or double-tap to zoom",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
                 }
             }
         }

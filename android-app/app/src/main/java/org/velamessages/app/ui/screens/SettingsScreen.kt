@@ -1,14 +1,20 @@
 package org.velamessages.app.ui.screens
 
+import android.os.Build
 import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -31,6 +37,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -71,7 +80,14 @@ fun SettingsScreen(
             // Appearance
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Appearance", fontWeight = FontWeight.Bold)
+                    Column {
+                        Text("Appearance", fontWeight = FontWeight.Bold)
+                        Text(
+                            "${settings.themeMode.label} · ${settings.fontChoice.label} · ${"%.2fx".format(settings.fontScale)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         ThemeMode.entries.forEach { mode ->
                             FilterChip(
@@ -81,27 +97,38 @@ fun SettingsScreen(
                             )
                         }
                     }
+                    val amoledApplies = settings.themeMode != ThemeMode.LIGHT
                     ToggleRow(
                         label = "True AMOLED Pure Black (#000000)",
+                        subtitle = if (amoledApplies) "Pure black background for OLED power savings"
+                        else "Applies when Dark or System Dark theme is active",
                         checked = settings.amoledBlack,
+                        enabled = amoledApplies,
                         onToggle = { repository.updateSettings { s -> s.copy(amoledBlack = it) } }
                     )
-                    ToggleRow(
-                        label = "Material You Dynamic Color",
-                        checked = settings.dynamicColor,
-                        onToggle = { repository.updateSettings { s -> s.copy(dynamicColor = it) } }
-                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        ToggleRow(
+                            label = "Material You Dynamic Color",
+                            subtitle = "Matches your Android wallpaper palette",
+                            checked = settings.dynamicColor,
+                            onToggle = { repository.updateSettings { s -> s.copy(dynamicColor = it) } }
+                        )
+                    }
                     Text("Font Family", style = MaterialTheme.typography.labelMedium)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        FontChoice.entries.forEach { fc ->
-                            FilterChip(
-                                selected = settings.fontChoice == fc,
-                                onClick = { repository.updateSettings { it.copy(fontChoice = fc) } },
-                                label = { Text(fc.label) }
-                            )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FontChoice.entries.chunked(2).forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                pair.forEach { fc ->
+                                    FilterChip(
+                                        selected = settings.fontChoice == fc,
+                                        onClick = { repository.updateSettings { it.copy(fontChoice = fc) } },
+                                        label = { Text(fc.label, maxLines = 1, softWrap = false) }
+                                    )
+                                }
+                            }
                         }
                     }
                     Text("Font Scale: %.2fx".format(settings.fontScale), style = MaterialTheme.typography.labelMedium)
@@ -110,13 +137,32 @@ fun SettingsScreen(
                         onValueChange = { scale -> repository.updateSettings { it.copy(fontScale = scale) } },
                         valueRange = 0.85f..1.35f
                     )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF0369A1), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = "Preview: Hey! Dinner at 7 PM?",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = Color.White
+                        )
+                    }
                 }
             }
 
             // Gestures & Composer
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Gestures & Messaging", fontWeight = FontWeight.Bold)
+                    Column {
+                        Text("Gestures & Messaging", fontWeight = FontWeight.Bold)
+                        Text(
+                            "Left: ${settings.swipeLeftAction.label} · Right: ${settings.swipeRightAction.label} · Undo: ${settings.undoSendSeconds}s",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Text("Swipe Left Action", style = MaterialTheme.typography.labelMedium)
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -273,18 +319,48 @@ fun SettingsScreen(
                     )
                 }
             }
+
+            Spacer(Modifier.height(24.dp))
         }
     }
 }
 
 @Composable
-private fun ToggleRow(label: String, checked: Boolean, onToggle: (Boolean) -> Unit) {
+private fun ToggleRow(
+    label: String,
+    checked: Boolean,
+    onToggle: (Boolean) -> Unit,
+    subtitle: String? = null,
+    enabled: Boolean = true
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium)
-        Switch(checked = checked, onCheckedChange = onToggle)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Switch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = onToggle,
+            modifier = Modifier.semantics { contentDescription = label }
+        )
     }
 }

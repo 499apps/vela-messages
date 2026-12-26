@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -36,7 +37,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.text.NumberFormat
+import java.util.Locale
 import org.velamessages.app.data.PassbookKind
 import org.velamessages.app.data.VelaRepository
 import org.velamessages.app.ui.components.formatShortTime
@@ -76,6 +80,12 @@ fun PassbookScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
+            val numFmt = remember {
+                NumberFormat.getNumberInstance(Locale.US).apply {
+                    minimumFractionDigits = 2
+                    maximumFractionDigits = 2
+                }
+            }
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -86,24 +96,44 @@ fun PassbookScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text("Monthly Debits", style = MaterialTheme.typography.labelSmall)
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            "${summary.currency} %.2f".format(summary.totalDebit),
-                            style = MaterialTheme.typography.titleLarge,
+                            "Monthly Debits",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            "${summary.currency} ${numFmt.format(summary.totalDebit)}",
+                            style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFFEF4444)
+                            color = Color(0xFFEF4444),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text("Monthly Credits", style = MaterialTheme.typography.labelSmall)
+                    Spacer(Modifier.width(12.dp))
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.End
+                    ) {
                         Text(
-                            "${summary.currency} %.2f".format(summary.totalCredit),
-                            style = MaterialTheme.typography.titleLarge,
+                            "Monthly Credits",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            "${summary.currency} ${numFmt.format(summary.totalCredit)}",
+                            style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF10B981)
+                            color = Color(0xFF10B981),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -153,8 +183,20 @@ fun PassbookScreen(
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Spacer(Modifier.height(2.dp))
-                                Text(card.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                Text(card.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    card.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    card.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                                 Text(formatShortTime(card.occurredAtMs), style = MaterialTheme.typography.labelSmall)
                             }
                             IconButton(onClick = { repository.dismissPassbookCard(card.id) }) {

@@ -29,6 +29,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.velamessages.app.data.VelaRepository
@@ -92,7 +94,8 @@ fun LanSyncScreen(repository: VelaRepository) {
                         onCheckedChange = { enable ->
                             if (enable) LanSyncService.start(context)
                             else LanSyncService.stop(context)
-                        }
+                        },
+                        modifier = Modifier.semantics { contentDescription = "Toggle Local Companion Server" }
                     )
                 }
             }
@@ -148,13 +151,14 @@ fun LanSyncScreen(repository: VelaRepository) {
                             }
                         }
                     }
-                    Spacer(Modifier.height(4.dp))
-                    OutlinedButton(
-                        enabled = state.pairedBrowsers.isNotEmpty(),
-                        onClick = { repository.updateLanSyncState { it.copy(pairedBrowsers = emptyList()) } },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Revoke All Paired Browsers")
+                    if (state.pairedBrowsers.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        OutlinedButton(
+                            onClick = { repository.updateLanSyncState { it.copy(pairedBrowsers = emptyList()) } },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Revoke All Paired Browsers", maxLines = 1, softWrap = false)
+                        }
                     }
                     if (state.isRunning && state.pairedBrowsers.isEmpty()) {
                         Button(
@@ -165,8 +169,34 @@ fun LanSyncScreen(repository: VelaRepository) {
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Simulate Browser Pairing")
+                            Text("Simulate Browser Pairing", maxLines = 1, softWrap = false)
                         }
+                    }
+                }
+            }
+
+            if (!state.isRunning) {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("How Local Wi-Fi Sync Works", fontWeight = FontWeight.Bold)
+                        Text(
+                            "1. Turn on Local Companion Server above (stays 100% on your home Wi-Fi).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            "2. Scan the QR code or open the local address in any desktop browser.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            "3. Read and reply to SMS/RCS messages with zero cloud relay or account login.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
