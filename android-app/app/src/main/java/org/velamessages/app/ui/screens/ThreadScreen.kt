@@ -441,6 +441,12 @@ fun ThreadScreen(
             }
         }
     }
+    val isScrollingThread by remember(activeThreadBucket) {
+        derivedStateOf {
+            if (activeThreadBucket == IndexBucket.CHATS) listState.isScrollInProgress
+            else filterListState.isScrollInProgress
+        }
+    }
 
     val activeUndo = pendingUndo.values.firstOrNull { it.conversationId == conversationId }
 
@@ -1517,7 +1523,8 @@ fun ThreadScreen(
                     onClick = { threadRotaryOpen = true },
                     buckets = THREAD_ROTARY_BUCKETS,
                     labelOverrides = THREAD_ROTARY_LABELS,
-                    showActivePill = false
+                    showActivePill = false,
+                    isScrolling = isScrollingThread
                 )
             }
         }

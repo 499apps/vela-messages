@@ -301,8 +301,11 @@ fun InboxScreen(
         }
     }
 
-    val isScrollingInbox by remember {
-        derivedStateOf { inboxListState.isScrollInProgress }
+    val isScrollingInbox by remember(activeBucket) {
+        derivedStateOf {
+            if (activeBucket == IndexBucket.CHATS) inboxListState.isScrollInProgress
+            else bucketListState.isScrollInProgress
+        }
     }
     val showScrollToTop by remember(activeBucket) {
         derivedStateOf {
@@ -497,7 +500,8 @@ fun InboxScreen(
                         activeBucket = activeBucket,
                         bucketCounts = bucketCounts,
                         onClick = { rotaryOpen = true },
-                        showActivePill = false
+                        showActivePill = false,
+                        isScrolling = isScrollingInbox
                     )
                 }
                 AnimatedVisibility(

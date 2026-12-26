@@ -10,6 +10,8 @@ import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
@@ -253,11 +255,26 @@ fun SmallRotaryFab(
     modifier: Modifier = Modifier,
     buckets: List<IndexBucket> = IndexBucket.entries,
     labelOverrides: Map<IndexBucket, String> = emptyMap(),
-    showActivePill: Boolean = true
+    showActivePill: Boolean = true,
+    isScrolling: Boolean = false
 ) {
     val context = LocalContext.current
     val view = LocalView.current
     val activeLabel = labelOverrides[activeBucket] ?: activeBucket.label
+    val fabDiameter by animateDpAsState(
+        targetValue = if (isScrolling) 36.dp else 54.dp,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+        label = "rotary_fab_diameter"
+    )
+    val iconSize by animateDpAsState(
+        targetValue = if (isScrolling) 14.dp else 20.dp,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+        label = "rotary_fab_icon_size"
+    )
+    val fabAlpha by animateFloatAsState(
+        targetValue = if (isScrolling) 0.84f else 1f,
+        label = "rotary_fab_alpha"
+    )
 
     Row(
         modifier = modifier,
@@ -289,14 +306,15 @@ fun SmallRotaryFab(
         Surface(
             shape = CircleShape,
             color = Color(0xFF0E1015),
-            shadowElevation = 8.dp,
+            shadowElevation = if (isScrolling) 4.dp else 8.dp,
             border = BorderStroke(
                 width = if (activeBucket != IndexBucket.CHATS) 1.5.dp else 1.dp,
                 color = if (activeBucket != IndexBucket.CHATS) activeBucket.orbColor()
                 else Color.White.copy(alpha = 0.24f)
             ),
             modifier = Modifier
-                .size(54.dp)
+                .size(fabDiameter)
+                .alpha(fabAlpha)
                 .clip(CircleShape)
                 .testTag("small_rotary_fab")
                 .clickable {
@@ -305,6 +323,7 @@ fun SmallRotaryFab(
                 }
         ) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                val dotScale = (fabDiameter / 54.dp).coerceIn(0.6f, 1f)
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val cx = size.width / 2f
                     val cy = size.height / 2f
@@ -316,7 +335,7 @@ fun SmallRotaryFab(
                         val isActive = bucket == activeBucket
                         drawCircle(
                             color = bucket.orbColor(),
-                            radius = if (isActive) 3.4.dp.toPx() else 2.2.dp.toPx(),
+                            radius = (if (isActive) 3.4.dp.toPx() else 2.2.dp.toPx()) * dotScale,
                             center = Offset(dotX, dotY)
                         )
                     }
@@ -325,7 +344,7 @@ fun SmallRotaryFab(
                     imageVector = activeBucket.icon(),
                     contentDescription = "Open half-rotary menu selector",
                     tint = Color.White,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(iconSize)
                 )
             }
         }

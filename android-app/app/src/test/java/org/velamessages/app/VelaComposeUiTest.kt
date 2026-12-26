@@ -34,6 +34,7 @@ import org.velamessages.app.ui.components.AudioWaveformBubbleCard
 import org.velamessages.app.ui.components.EntityMediaCarouselRow
 import org.velamessages.app.ui.components.EntityQuickPreviewModal
 import org.velamessages.app.ui.components.MediaCarouselRow
+import org.velamessages.app.ui.components.SmallRotaryFab
 import org.velamessages.app.ui.screens.InboxScreen
 import org.velamessages.app.ui.screens.LanSyncScreen
 import org.velamessages.app.ui.screens.PassbookScreen
@@ -613,6 +614,44 @@ class VelaComposeUiTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("fullscreen_image_rotate_button").assertIsDisplayed()
         assertEquals(false, externalCalled)
+    }
+
+    @Test
+    fun smallRotaryFab_shrinksToSmallerCircleWhileScrolling() {
+        val repo = testRepo(seed = true)
+        val scrolling = androidx.compose.runtime.mutableStateOf(false)
+        var clicked = false
+
+        composeRule.setContent {
+            VelaTheme(settings = repo.settings.value) {
+                SmallRotaryFab(
+                    activeBucket = IndexBucket.CHATS,
+                    bucketCounts = emptyMap(),
+                    onClick = { clicked = true },
+                    showActivePill = false,
+                    isScrolling = scrolling.value
+                )
+            }
+        }
+
+        val idleBounds = composeRule.onNodeWithTag("small_rotary_fab").getUnclippedBoundsInRoot()
+        val idleW = idleBounds.right.value - idleBounds.left.value
+        val idleH = idleBounds.bottom.value - idleBounds.top.value
+        assertTrue("Idle rotary FAB should be ~54dp, got $idleW", idleW >= 52f)
+        assertTrue("Idle rotary FAB should be circular: ${idleW}x$idleH", abs(idleW - idleH) < 1f)
+
+        composeRule.runOnUiThread { scrolling.value = true }
+        composeRule.waitForIdle()
+
+        val scrollBounds = composeRule.onNodeWithTag("small_rotary_fab").getUnclippedBoundsInRoot()
+        val scrollW = scrollBounds.right.value - scrollBounds.left.value
+        val scrollH = scrollBounds.bottom.value - scrollBounds.top.value
+        assertTrue("Scrolling rotary FAB should shrink to ~36dp, got $scrollW", scrollW <= 38f)
+        assertTrue("Scrolling rotary FAB ($scrollW) must be smaller than idle ($idleW)", scrollW < idleW)
+        assertTrue("Scrolling rotary FAB should remain circular: ${scrollW}x$scrollH", abs(scrollW - scrollH) < 1f)
+
+        composeRule.onNodeWithTag("small_rotary_fab").performClick()
+        assertTrue("Shrunk rotary FAB must remain tappable", clicked)
     }
 
     @Test
