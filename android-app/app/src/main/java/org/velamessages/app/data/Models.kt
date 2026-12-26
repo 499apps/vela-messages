@@ -465,7 +465,51 @@ data class AppSettings(
     val webDavAutoSync: Boolean = false,
     val threadNewestFirst: Boolean = false,
     val compactInbox: Boolean = false,
-    val otpCopyAutoMarkRead: Boolean = true
+    val otpCopyAutoMarkRead: Boolean = true,
+    val sendFallbackReactions: Boolean = true,
+    val screenEffectsEnabled: Boolean = true,
+    val richLinkPreviewsEnabled: Boolean = false,
+    val cloudBackupSchedule: CloudBackupSchedule = CloudBackupSchedule.OFF,
+    val cloudBackupRetentionCount: Int = 5
+)
+
+enum class CloudBackupProvider(
+    val label: String,
+    val providerAuthorityHint: String,
+    val packageName: String
+) {
+    GOOGLE_DRIVE("Google Drive", "com.google.android.apps.docs.storage", "com.google.android.apps.docs"),
+    ONEDRIVE("OneDrive", "com.microsoft.skydrive.content.StorageAccessProvider", "com.microsoft.skydrive"),
+    DROPBOX("Dropbox", "com.dropbox.android.provider.FileSystemProvider", "com.dropbox.android"),
+    CUSTOM_FOLDER("Local / Custom Folder", "", "")
+}
+
+enum class CloudBackupSchedule(val label: String, val intervalHours: Long) {
+    OFF("Manual only", 0L),
+    DAILY("Daily", 24L),
+    WEEKLY("Weekly", 168L)
+}
+
+data class CloudBackupTarget(
+    val provider: CloudBackupProvider,
+    val treeUri: String,
+    val folderDisplayName: String,
+    val lastBackupAtMs: Long? = null,
+    val lastBackupFileName: String? = null,
+    val lastBackupByteSize: Long = 0L,
+    val lastError: String? = null
+)
+
+data class DeviceContact(
+    val lookupKey: String,
+    val displayName: String,
+    val phoneNumber: String,
+    val photoUri: String? = null
+)
+
+data class PendingSharePayload(
+    val text: String? = null,
+    val attachments: List<Attachment> = emptyList()
 )
 
 data class PendingUndoMessage(
