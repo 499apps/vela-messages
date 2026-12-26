@@ -251,6 +251,15 @@ object SeedData {
                             byteSize = 712400L,
                             width = 1920,
                             height = 1080
+                        ),
+                        Attachment(
+                            id = "att_vid_1",
+                            messageId = "m_david_1",
+                            mimeType = "video/mp4",
+                            fileName = "prototype_demo.mp4",
+                            localUri = "content://media/vela/prototype_demo.mp4",
+                            byteSize = 1_842_000L,
+                            durationMs = 14_000L
                         )
                     )
                 )

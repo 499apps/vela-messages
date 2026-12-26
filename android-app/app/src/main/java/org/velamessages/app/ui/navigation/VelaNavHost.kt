@@ -13,9 +13,12 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -104,12 +107,21 @@ fun VelaNavHost(
                             },
                             icon = { Icon(tab.icon, contentDescription = tab.label) },
                             label = {
-                                Text(
-                                    text = tab.label,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    fontSize = 10.sp
-                                )
+                                val currentDensity = LocalDensity.current
+                                CompositionLocalProvider(
+                                    LocalDensity provides Density(
+                                        density = currentDensity.density,
+                                        fontScale = currentDensity.fontScale.coerceAtMost(1.05f)
+                                    )
+                                ) {
+                                    Text(
+                                        text = tab.label,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        fontSize = 10.sp,
+                                        letterSpacing = (-0.25).sp
+                                    )
+                                }
                             }
                         )
                     }

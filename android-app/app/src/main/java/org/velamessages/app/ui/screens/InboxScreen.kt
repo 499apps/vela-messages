@@ -177,7 +177,7 @@ fun InboxScreen(
             IndexBucket.PHONES -> {
                 runCatching { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${entity.value}"))) }
             }
-            IndexBucket.IMAGES, IndexBucket.FILES -> {
+            IndexBucket.IMAGES, IndexBucket.VIDEOS, IndexBucket.FILES -> {
                 if (isRealLocalUri(entity.uri)) {
                     val intent = Intent(Intent.ACTION_VIEW).apply {
                         setDataAndType(Uri.parse(entity.uri), entity.mimeType ?: "*/*")
@@ -1001,6 +1001,14 @@ private fun IndexedEntityCard(
                             Text("Open Photo in Chat", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
+                    IndexBucket.VIDEOS -> {
+                        Button(onClick = onQuickPreview, modifier = Modifier.fillMaxWidth()) {
+                            Text("Quick Preview", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(onClick = onOpenEntity, modifier = Modifier.fillMaxWidth()) {
+                            Text("Open Video in Chat", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                     IndexBucket.FILES -> {
                         Button(onClick = onQuickPreview, modifier = Modifier.fillMaxWidth()) {
                             Text("Quick Preview", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
@@ -1091,39 +1099,72 @@ private fun SwipeableConversationRow(
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.Top
                     ) {
-                        Text(
-                            text = conversation.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = if (conversation.unreadCount > 0) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (conversation.isPinned) {
-                            Spacer(Modifier.width(4.dp))
-                            Icon(
-                                Icons.Default.PushPin,
-                                contentDescription = "Pinned",
-                                modifier = Modifier.size(14.dp),
-                                tint = MaterialTheme.colorScheme.primary
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = conversation.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = if (conversation.unreadCount > 0) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
+                            if (conversation.isPinned) {
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    Icons.Default.PushPin,
+                                    contentDescription = "Pinned",
+                                    modifier = Modifier.size(14.dp),
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            if (conversation.isVaultLocked) {
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    Icons.Default.Lock,
+                                    contentDescription = "Vault Locked",
+                                    modifier = Modifier.size(14.dp),
+                                    tint = Color(0xFFF59E0B)
+                                )
+                            }
                         }
-                        if (conversation.isVaultLocked) {
-                            Spacer(Modifier.width(4.dp))
-                            Icon(
-                                Icons.Default.Lock,
-                                contentDescription = "Vault Locked",
-                                modifier = Modifier.size(14.dp),
-                                tint = Color(0xFFF59E0B)
-                            )
-                        }
-                        Spacer(Modifier.weight(1f))
+                        Spacer(Modifier.width(8.dp))
                         Text(
                             text = formatShortTime(conversation.lastMessageAtMs),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+
+                    val secondaryPhoneLine = remember(conversation) {
+                        if (!conversation.isGroup) {
+                            val primaryNumber = conversation.participants.firstOrNull().orEmpty()
+                            if (!conversation.displayName.isNullOrBlank() &&
+                                primaryNumber.isNotBlank() &&
+                                !primaryNumber.equals(conversation.displayName, ignoreCase = true)
+                            ) {
+                                primaryNumber
+                            } else null
+                        } else if (conversation.participants.size > 1) {
+                            val joined = conversation.participants.joinToString(", ")
+                            if (joined != conversation.title) {
+                                "${conversation.participants.size} participants · $joined"
+                            } else null
+                        } else null
+                    }
+                    if (!secondaryPhoneLine.isNullOrBlank()) {
+                        Text(
+                            text = secondaryPhoneLine,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 

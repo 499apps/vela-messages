@@ -1,0 +1,6 @@
+What's new in Vela Messages v1.0.4:
+• Threads default to chronological order with a 1-tap Sort Toggle; Inbox stays newest-on-top.
+• Full contact names & phone numbers visible in Inbox and Chat headers.
+• X.com-style horizontal swipeable carousel for shared photos, videos & files with video thumbnails.
+• In-thread half-rotary dial to filter photos, videos, files, addresses & links per chat.
+• Light-mode status bar & bottom-nav clipping fixes.

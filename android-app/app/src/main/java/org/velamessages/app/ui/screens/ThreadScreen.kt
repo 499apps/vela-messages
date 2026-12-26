@@ -50,6 +50,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Check
@@ -57,12 +58,15 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -99,10 +103,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
-import org.velamessages.app.ui.components.AttachmentBubblePreview
+import org.velamessages.app.ui.components.EntityMediaCarouselRow
+import org.velamessages.app.ui.components.EntityPreviewBanner
 import org.velamessages.app.ui.components.EntityQuickPreviewModal
+import org.velamessages.app.ui.components.MediaCarouselRow
+import org.velamessages.app.ui.components.RotarySelectorOverlay
+import org.velamessages.app.ui.components.SmallRotaryFab
 import org.velamessages.app.ui.components.icon
+import org.velamessages.app.ui.components.isImageAttachment
 import org.velamessages.app.ui.components.isRealLocalUri
+import org.velamessages.app.ui.components.isVideoAttachment
 import org.velamessages.app.data.Attachment
 import org.velamessages.app.data.IndexBucket
 import org.velamessages.app.data.IndexedEntity
@@ -123,6 +133,22 @@ import org.velamessages.app.ui.components.TransportBadge
 import org.velamessages.app.ui.components.formatExactDateTime
 import org.velamessages.app.ui.components.formatShortTime
 
+private val THREAD_ROTARY_BUCKETS = listOf(
+    IndexBucket.CHATS,
+    IndexBucket.IMAGES,
+    IndexBucket.VIDEOS,
+    IndexBucket.FILES,
+    IndexBucket.ADDRESSES,
+    IndexBucket.LINKS,
+    IndexBucket.CODES,
+    IndexBucket.EMAILS,
+    IndexBucket.PHONES
+)
+
+private val THREAD_ROTARY_LABELS = mapOf(
+    IndexBucket.CHATS to "All"
+)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ThreadScreen(
@@ -140,6 +166,7 @@ fun ThreadScreen(
     val settings by repository.settings.collectAsState()
     val pendingUndo by undoSendController.pending.collectAsState()
     val customizations by repository.customizations.collectAsState()
+    val indexedEntities by repository.indexedEntities.collectAsState()
 
     val conversation = conversations.firstOrNull { it.id == conversationId }
     val allMessages = messagesMap[conversationId].orEmpty()
@@ -155,12 +182,61 @@ fun ThreadScreen(
 
     var inThreadSearchOpen by remember { mutableStateOf(false) }
     var inThreadQuery by remember { mutableStateOf("") }
+    var activeThreadBucket by remember { mutableStateOf(IndexBucket.CHATS) }
+    var threadRotaryOpen by remember { mutableStateOf(false) }
+    var threadBucketQuery by remember { mutableStateOf("") }
     var reactionTargetMessage by remember { mutableStateOf<Message?>(null) }
     var infoTargetMessage by remember { mutableStateOf<Message?>(null) }
     var showScheduleDialog by remember { mutableStateOf(false) }
     var showContactSheet by remember { mutableStateOf(false) }
     var pendingAttachment by remember { mutableStateOf<Attachment?>(null) }
     var previewTargetEntity by remember { mutableStateOf<IndexedEntity?>(null) }
+
+    val threadBucketCounts = remember(conversationId, indexedEntities, allMessages) {
+        repository.conversationIndexBucketCounts(conversationId)
+    }
+    val threadBucketResults = remember(conversationId, activeThreadBucket, threadBucketQuery, indexedEntities) {
+        repository.searchConversationIndexedBucket(conversationId, activeThreadBucket, threadBucketQuery)
+    }
+
+    val copyToClipboard: (String) -> Unit = { text ->
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("Vela", text))
+        Toast.makeText(context, "Copied: ${text.take(36)}", Toast.LENGTH_SHORT).show()
+    }
+
+    val launchExternalEntityAction: (IndexedEntity) -> Unit = { entity ->
+        when (entity.bucket) {
+            IndexBucket.ADDRESSES -> {
+                val uri = if (entity.value.startsWith("http")) {
+                    Uri.parse(entity.value)
+                } else {
+                    Uri.parse("geo:0,0?q=${Uri.encode(entity.value)}")
+                }
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+            }
+            IndexBucket.LINKS -> {
+                val url = if (entity.value.startsWith("http")) entity.value else "https://${entity.value}"
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            }
+            IndexBucket.EMAILS -> {
+                runCatching { context.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${entity.value}"))) }
+            }
+            IndexBucket.PHONES -> {
+                runCatching { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${entity.value}"))) }
+            }
+            IndexBucket.IMAGES, IndexBucket.VIDEOS, IndexBucket.FILES -> {
+                if (isRealLocalUri(entity.uri)) {
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(Uri.parse(entity.uri), entity.mimeType ?: "*/*")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    runCatching { context.startActivity(intent) }
+                }
+            }
+            else -> Unit
+        }
+    }
 
     val attachLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
@@ -205,38 +281,77 @@ fun ThreadScreen(
     }
 
     val listState = rememberLazyListState()
+    val filterListState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val newestFirst = settings.threadNewestFirst
+
+    // Chronological by default (oldest top → newest bottom); user-toggleable to Newest-on-Top
+    val visibleMessages = remember(allMessages, inThreadQuery, newestFirst) {
+        val q = inThreadQuery.trim().lowercase()
+        val filtered = if (q.isEmpty()) allMessages else allMessages.filter { it.body.lowercase().contains(q) }
+        if (newestFirst) {
+            filtered.sortedByDescending { it.timestamps.receivedAtMs }
+        } else {
+            filtered.sortedBy { it.timestamps.receivedAtMs }
+        }
+    }
 
     LaunchedEffect(conversationId) {
         repository.markConversationRead(conversationId)
-        listState.scrollToItem(0)
     }
 
-    // Reverse chronological order: newest messages always on top
-    val visibleMessages = remember(allMessages, inThreadQuery) {
-        val q = inThreadQuery.trim().lowercase()
-        val filtered = if (q.isEmpty()) allMessages else allMessages.filter { it.body.lowercase().contains(q) }
-        filtered.sortedByDescending { it.timestamps.receivedAtMs }
+    LaunchedEffect(conversationId, newestFirst, visibleMessages.isEmpty()) {
+        if (visibleMessages.isNotEmpty()) {
+            val targetIdx = if (newestFirst) 0 else visibleMessages.lastIndex
+            listState.scrollToItem(targetIdx)
+        }
     }
 
-    val newestMsgId = visibleMessages.firstOrNull()?.id
-    LaunchedEffect(newestMsgId) {
-        if (newestMsgId != null && listState.firstVisibleItemIndex <= 2) {
-            listState.animateScrollToItem(0)
+    val newestMsgId = if (newestFirst) visibleMessages.firstOrNull()?.id else visibleMessages.lastOrNull()?.id
+    LaunchedEffect(newestMsgId, newestFirst) {
+        if (newestMsgId != null && visibleMessages.isNotEmpty()) {
+            if (newestFirst) {
+                if (listState.firstVisibleItemIndex <= 2) {
+                    listState.animateScrollToItem(0)
+                }
+            } else {
+                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                if (lastVisible >= visibleMessages.lastIndex - 3) {
+                    listState.animateScrollToItem(visibleMessages.lastIndex)
+                }
+            }
         }
     }
 
     val showScrollToTop by remember {
         derivedStateOf { listState.firstVisibleItemIndex > 0 }
     }
+    val showScrollToBottom by remember(newestFirst, visibleMessages.size) {
+        derivedStateOf {
+            if (newestFirst || visibleMessages.isEmpty()) false
+            else {
+                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible < visibleMessages.lastIndex - 1
+            }
+        }
+    }
 
     val activeUndo = pendingUndo.values.firstOrNull { it.conversationId == conversationId }
 
-    BackHandler(enabled = previewTargetEntity != null || infoTargetMessage != null) {
-        if (previewTargetEntity != null) {
-            previewTargetEntity = null
-        } else {
-            infoTargetMessage = null
+    BackHandler(
+        enabled = previewTargetEntity != null ||
+            threadRotaryOpen ||
+            infoTargetMessage != null ||
+            activeThreadBucket != IndexBucket.CHATS
+    ) {
+        when {
+            previewTargetEntity != null -> previewTargetEntity = null
+            threadRotaryOpen -> threadRotaryOpen = false
+            infoTargetMessage != null -> infoTargetMessage = null
+            activeThreadBucket != IndexBucket.CHATS -> {
+                activeThreadBucket = IndexBucket.CHATS
+                threadBucketQuery = ""
+            }
         }
     }
 
@@ -259,12 +374,33 @@ fun ThreadScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                     } else {
+                        val numberLine = remember(conversation) {
+                            if (conversation == null) null
+                            else if (conversation.isGroup) {
+                                conversation.participants.joinToString(", ")
+                                    .takeIf { it.isNotBlank() && it != conversation.title }
+                            } else {
+                                conversation.participants.firstOrNull()
+                                    ?.takeIf { it.isNotBlank() && !it.equals(conversation.title, ignoreCase = true) }
+                            }
+                        }
                         Column {
                             Text(
                                 text = conversation?.title ?: "Conversation",
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            if (!numberLine.isNullOrBlank()) {
+                                Text(
+                                    text = numberLine,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -278,14 +414,39 @@ fun ThreadScreen(
                                     Text(
                                         text = tag,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
+                                Text(
+                                    text = if (newestFirst) "Newest first" else "Chronological",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     }
                 },
                 actions = {
+                    IconButton(onClick = {
+                        val next = !settings.threadNewestFirst
+                        repository.updateSettings { it.copy(threadNewestFirst = next) }
+                        Toast.makeText(
+                            context,
+                            if (next) "Sorted: Newest on top" else "Sorted: Chronological",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }) {
+                        Icon(
+                            Icons.Default.SwapVert,
+                            contentDescription = "Toggle message sort order",
+                            tint = if (newestFirst) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     IconButton(onClick = {
                         inThreadSearchOpen = !inThreadSearchOpen
                         if (!inThreadSearchOpen) inThreadQuery = ""
@@ -466,10 +627,203 @@ fun ThreadScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
+        if (activeThreadBucket != IndexBucket.CHATS) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            activeThreadBucket.icon(),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "${activeThreadBucket.label} in chat (${threadBucketResults.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    TextButton(onClick = {
+                        activeThreadBucket = IndexBucket.CHATS
+                        threadBucketQuery = ""
+                    }) {
+                        Text("← All", maxLines = 1, softWrap = false)
+                    }
+                }
+
+                OutlinedTextField(
+                    value = threadBucketQuery,
+                    onValueChange = { threadBucketQuery = it },
+                    placeholder = { Text("Filter ${activeThreadBucket.label.lowercase()} in this chat...") },
+                    singleLine = true,
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                LazyColumn(
+                    state = filterListState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 120.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (
+                        threadBucketResults.isNotEmpty() &&
+                        activeThreadBucket in setOf(IndexBucket.IMAGES, IndexBucket.VIDEOS, IndexBucket.FILES)
+                    ) {
+                        item(key = "thread_media_carousel") {
+                            EntityMediaCarouselRow(
+                                entities = threadBucketResults,
+                                onEntityClick = { previewTargetEntity = it }
+                            )
+                        }
+                    }
+
+                    items(threadBucketResults, key = { it.id }) { entity ->
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { previewTargetEntity = entity }
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = entity.displayLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = formatShortTime(entity.timestampMs),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+
+                                EntityPreviewBanner(
+                                    entity = entity,
+                                    onQuickPreview = { previewTargetEntity = entity },
+                                    onCopy = copyToClipboard
+                                )
+
+                                if (entity.contextSnippet.isNotBlank()) {
+                                    Text(
+                                        text = entity.contextSnippet,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Button(
+                                        onClick = { previewTargetEntity = entity },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Quick Preview", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    if (entity.bucket in setOf(IndexBucket.ADDRESSES, IndexBucket.LINKS, IndexBucket.EMAILS, IndexBucket.PHONES) ||
+                                        isRealLocalUri(entity.uri)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { launchExternalEntityAction(entity) },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = when (entity.bucket) {
+                                                    IndexBucket.ADDRESSES -> "Open in Maps"
+                                                    IndexBucket.LINKS -> "Open Link"
+                                                    IndexBucket.EMAILS -> "Compose Email"
+                                                    IndexBucket.PHONES -> "Call Number"
+                                                    IndexBucket.VIDEOS -> "Play Video"
+                                                    else -> "Open External App"
+                                                },
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val targetMsgId = entity.messageId
+                                            activeThreadBucket = IndexBucket.CHATS
+                                            threadBucketQuery = ""
+                                            inThreadQuery = ""
+                                            val targetIdx = allMessages
+                                                .let { list ->
+                                                    if (newestFirst) list.sortedByDescending { it.timestamps.receivedAtMs }
+                                                    else list.sortedBy { it.timestamps.receivedAtMs }
+                                                }
+                                                .indexOfFirst { it.id == targetMsgId }
+                                            if (targetIdx >= 0) {
+                                                scope.launch { listState.animateScrollToItem(targetIdx) }
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Jump to Message", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (threadBucketResults.isEmpty()) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(32.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "No ${activeThreadBucket.label.lowercase()} found in this conversation.",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(visibleMessages, key = { it.id }) { msg ->
@@ -496,7 +850,7 @@ fun ThreadScreen(
                             bottomEnd = if (isOut) 4.dp else 18.dp
                         ),
                         modifier = Modifier
-                            .widthIn(max = 300.dp)
+                            .widthIn(max = 310.dp)
                             .combinedClickable(
                                 onClick = { infoTargetMessage = msg },
                                 onLongClick = { reactionTargetMessage = msg }
@@ -504,38 +858,42 @@ fun ThreadScreen(
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)) {
                             if (msg.attachments.isNotEmpty()) {
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.padding(bottom = 6.dp)
-                                ) {
-                                    msg.attachments.forEach { att ->
+                                MediaCarouselRow(
+                                    attachments = msg.attachments,
+                                    onAttachmentClick = { att ->
                                         val attName = att.fileName?.takeIf { it.isNotBlank() }
                                             ?: att.localUri.substringAfterLast('/').ifBlank { "attachment" }
-                                        val isImg = att.mimeType.lowercase().startsWith("image/") ||
-                                            attName.substringAfterLast('.', "").lowercase() in setOf("png", "jpg", "jpeg", "webp", "gif", "heic", "heif")
-                                        AttachmentBubblePreview(
-                                            attachment = att,
-                                            onClick = {
-                                                previewTargetEntity = IndexedEntity(
-                                                    id = "bubble_${att.id}",
-                                                    messageId = msg.id,
-                                                    conversationId = conversationId,
-                                                    conversationTitle = conversation?.title ?: "Conversation",
-                                                    bucket = if (isImg) IndexBucket.IMAGES else IndexBucket.FILES,
-                                                    value = attName,
-                                                    displayLabel = if (isImg) "Photo · ${att.mimeType}" else "$attName · ${att.mimeType}",
-                                                    contextSnippet = msg.body,
-                                                    timestampMs = msg.timestamps.sentAtMs,
-                                                    uri = att.localUri,
-                                                    mimeType = att.mimeType,
-                                                    byteSize = att.byteSize,
-                                                    width = att.width,
-                                                    height = att.height
-                                                )
-                                            }
+                                        val isImg = isImageAttachment(attName, att.mimeType)
+                                        val isVid = isVideoAttachment(attName, att.mimeType)
+                                        val bucket = when {
+                                            isImg -> IndexBucket.IMAGES
+                                            isVid -> IndexBucket.VIDEOS
+                                            else -> IndexBucket.FILES
+                                        }
+                                        val label = when {
+                                            isImg -> "Photo · ${att.mimeType}"
+                                            isVid -> "Video · ${att.mimeType}"
+                                            else -> "$attName · ${att.mimeType}"
+                                        }
+                                        previewTargetEntity = IndexedEntity(
+                                            id = "bubble_${att.id}",
+                                            messageId = msg.id,
+                                            conversationId = conversationId,
+                                            conversationTitle = conversation?.title ?: "Conversation",
+                                            bucket = bucket,
+                                            value = attName,
+                                            displayLabel = label,
+                                            contextSnippet = msg.body,
+                                            timestampMs = msg.timestamps.sentAtMs,
+                                            uri = att.localUri,
+                                            mimeType = att.mimeType,
+                                            byteSize = att.byteSize,
+                                            width = att.width,
+                                            height = att.height
                                         )
-                                    }
-                                }
+                                    },
+                                    modifier = Modifier.padding(bottom = 6.dp)
+                                )
                             }
                             // Partial text selection inside bubbles
                             SelectionContainer {
@@ -603,21 +961,54 @@ fun ThreadScreen(
                 }
             }
         }
+        }
 
-        AnimatedVisibility(
-            visible = showScrollToTop,
-            enter = fadeIn() + scaleIn(),
-            exit = fadeOut() + scaleOut(),
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 16.dp)
+                .padding(end = 16.dp, bottom = 16.dp),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            SmallFloatingActionButton(
-                onClick = { scope.launch { listState.animateScrollToItem(0) } }
+            AnimatedVisibility(
+                visible = activeThreadBucket == IndexBucket.CHATS && showScrollToTop,
+                enter = fadeIn() + scaleIn(),
+                exit = fadeOut() + scaleOut()
             ) {
-                Icon(
-                    Icons.Default.KeyboardArrowUp,
-                    contentDescription = "Scroll to newest message"
+                SmallFloatingActionButton(
+                    onClick = { scope.launch { listState.animateScrollToItem(0) } }
+                ) {
+                    Icon(
+                        Icons.Default.KeyboardArrowUp,
+                        contentDescription = "Scroll to top"
+                    )
+                }
+            }
+            AnimatedVisibility(
+                visible = activeThreadBucket == IndexBucket.CHATS && showScrollToBottom,
+                enter = fadeIn() + scaleIn(),
+                exit = fadeOut() + scaleOut()
+            ) {
+                SmallFloatingActionButton(
+                    onClick = {
+                        if (visibleMessages.isNotEmpty()) {
+                            scope.launch { listState.animateScrollToItem(visibleMessages.lastIndex) }
+                        }
+                    }
+                ) {
+                    Icon(
+                        Icons.Default.KeyboardArrowDown,
+                        contentDescription = "Scroll to newest message"
+                    )
+                }
+            }
+            if (!threadRotaryOpen) {
+                SmallRotaryFab(
+                    activeBucket = activeThreadBucket,
+                    bucketCounts = threadBucketCounts,
+                    onClick = { threadRotaryOpen = true },
+                    buckets = THREAD_ROTARY_BUCKETS,
+                    labelOverrides = THREAD_ROTARY_LABELS
                 )
             }
         }
@@ -658,25 +1049,30 @@ fun ThreadScreen(
         )
     }
 
-    // Interactive Quick Preview Modal for inline chat attachments
+    // Interactive Quick Preview Modal for inline chat attachments & filtered entities
     EntityQuickPreviewModal(
         entity = previewTargetEntity,
         onDismiss = { previewTargetEntity = null },
-        onCopy = { text ->
-            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("Vela", text))
-            Toast.makeText(context, "Copied: ${text.take(36)}", Toast.LENGTH_SHORT).show()
-        },
-        onOpenInChat = { previewTargetEntity = null },
-        onExternalAction = { entity ->
-            if (isRealLocalUri(entity.uri)) {
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(Uri.parse(entity.uri), entity.mimeType ?: "*/*")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        onCopy = copyToClipboard,
+        onOpenInChat = {
+            val targetMsgId = previewTargetEntity?.messageId
+            previewTargetEntity = null
+            if (!targetMsgId.isNullOrBlank() && activeThreadBucket != IndexBucket.CHATS) {
+                activeThreadBucket = IndexBucket.CHATS
+                threadBucketQuery = ""
+                inThreadQuery = ""
+                val targetIdx = allMessages
+                    .let { list ->
+                        if (newestFirst) list.sortedByDescending { it.timestamps.receivedAtMs }
+                        else list.sortedBy { it.timestamps.receivedAtMs }
+                    }
+                    .indexOfFirst { it.id == targetMsgId }
+                if (targetIdx >= 0) {
+                    scope.launch { listState.animateScrollToItem(targetIdx) }
                 }
-                runCatching { context.startActivity(intent) }
             }
-        }
+        },
+        onExternalAction = launchExternalEntityAction
     )
 
     // Slide-out right-edge modal for Message Details (strictly left-aligned, zero centered pop-up!)
@@ -887,6 +1283,21 @@ fun ThreadScreen(
             }
         }
     }
+    // In-thread mechanical half-rotary dial for fast per-conversation filtering
+    RotarySelectorOverlay(
+        visible = threadRotaryOpen,
+        activeBucket = activeThreadBucket,
+        bucketCounts = threadBucketCounts,
+        onSelectBucket = { bucket ->
+            activeThreadBucket = bucket
+            threadBucketQuery = ""
+            inThreadSearchOpen = false
+            inThreadQuery = ""
+        },
+        onDismiss = { threadRotaryOpen = false },
+        buckets = THREAD_ROTARY_BUCKETS,
+        labelOverrides = THREAD_ROTARY_LABELS
+    )
     } // end root Box
 
     // Schedule Message Dialog

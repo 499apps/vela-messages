@@ -6,6 +6,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.velamessages.app.data.AppSettings
 import org.velamessages.app.data.Attachment
 import org.velamessages.app.data.HistoricalMessageInput
 import org.velamessages.app.data.InboxCategory
@@ -362,5 +363,48 @@ class VelaAppUnitTest {
         val (reImp, reSkip) = repo.importHistoricalBatch(batch)
         assertEquals(0, reImp)
         assertEquals(3, reSkip)
+    }
+
+    @Test
+    fun videoIndexingPerConversationRotaryAndThreadSortToggleWork() {
+        val repo = VelaRepository(seedSampleData = true)
+
+        // Default thread sort order is Chronological (threadNewestFirst == false)
+        assertFalse(AppSettings().threadNewestFirst)
+        assertFalse(repo.settings.value.threadNewestFirst)
+        repo.updateSettings { it.copy(threadNewestFirst = true) }
+        assertTrue(repo.settings.value.threadNewestFirst)
+        repo.updateSettings { it.copy(threadNewestFirst = false) }
+        assertFalse(repo.settings.value.threadNewestFirst)
+
+        // Video attachment in SeedData (m_david_1) routes to IndexBucket.VIDEOS
+        val globalVideos = repo.searchIndexedBucket(IndexBucket.VIDEOS, "")
+        assertTrue(globalVideos.any { it.value == "prototype_demo.mp4" && it.conversationId == "conv_david" })
+
+        // Inline video filename also extracts into IndexBucket.VIDEOS
+        val inlineConv = repo.getOrCreateConversation("+14155550999", "Video Friend")
+        repo.onIncomingSms(
+            senderAddress = "+14155550999",
+            body = "Check out vacation_clip.mp4 from yesterday!",
+            sentAtMs = 1_700_000_500_000L,
+            receivedAtMs = 1_700_000_500_000L,
+            simSubscriptionId = 1,
+            simSlot = 0
+        )
+        val inlineVids = repo.searchConversationIndexedBucket(inlineConv.id, IndexBucket.VIDEOS)
+        assertTrue(inlineVids.any { it.value == "vacation_clip.mp4" })
+
+        // Per-conversation scoping does not leak entities from other conversations
+        val davidCounts = repo.conversationIndexBucketCounts("conv_david")
+        assertTrue((davidCounts[IndexBucket.VIDEOS] ?: 0) >= 1)
+        assertTrue((davidCounts[IndexBucket.IMAGES] ?: 0) >= 1)
+        assertTrue((davidCounts[IndexBucket.FILES] ?: 0) >= 1)
+        assertTrue((davidCounts[IndexBucket.ADDRESSES] ?: 0) >= 1)
+        val davidVids = repo.searchConversationIndexedBucket("conv_david", IndexBucket.VIDEOS)
+        assertTrue(davidVids.all { it.conversationId == "conv_david" })
+        assertFalse(davidVids.any { it.value == "vacation_clip.mp4" })
+
+        val mayaVids = repo.searchConversationIndexedBucket("conv_maya", IndexBucket.VIDEOS)
+        assertTrue(mayaVids.isEmpty())
     }
 }

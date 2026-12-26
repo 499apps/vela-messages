@@ -365,7 +365,10 @@ class TelephonySyncWorker(
         mime.contains("gif") -> "gif"
         mime.contains("webp") -> "webp"
         mime.contains("pdf") -> "pdf"
-        mime.contains("mp4") -> "mp4"
+        mime.contains("3gpp") -> "3gp"
+        mime.contains("quicktime") -> "mov"
+        mime.contains("webm") -> "webm"
+        mime.startsWith("video/") -> "mp4"
         mime.contains("vcard") -> "vcf"
         else -> "bin"
     }

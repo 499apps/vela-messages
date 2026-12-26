@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
 import android.graphics.pdf.PdfRenderer
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -21,6 +22,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +32,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,7 +49,9 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -272,6 +278,65 @@ fun isRealLocalUri(uriString: String?): Boolean {
     return uriString.startsWith("content://") || uriString.startsWith("file://")
 }
 
+private val PREVIEW_IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp", "gif", "heic", "heif")
+private val PREVIEW_VIDEO_EXTS = setOf("mp4", "mov", "webm", "mkv", "3gp", "m4v", "avi")
+
+fun isImageAttachment(fileName: String, mimeType: String?): Boolean {
+    val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    return mimeType?.lowercase(Locale.ROOT)?.startsWith("image/") == true || ext in PREVIEW_IMAGE_EXTS
+}
+
+fun isVideoAttachment(fileName: String, mimeType: String?): Boolean {
+    if (isImageAttachment(fileName, mimeType)) return false
+    val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    return mimeType?.lowercase(Locale.ROOT)?.startsWith("video/") == true || ext in PREVIEW_VIDEO_EXTS
+}
+
+fun formatDurationMs(durationMs: Long?): String {
+    if (durationMs == null || durationMs <= 0L) return ""
+    val totalSec = durationMs / 1000L
+    val mins = totalSec / 60L
+    val secs = totalSec % 60L
+    return String.format(Locale.US, "%d:%02d", mins, secs)
+}
+
+@Composable
+fun rememberLocalVideoThumbnail(uriString: String?, maxDimensionPx: Int = 720): ImageBitmap? {
+    val context = LocalContext.current
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, uriString, maxDimensionPx) {
+        if (!isRealLocalUri(uriString)) {
+            value = null
+            return@produceState
+        }
+        value = withContext(Dispatchers.IO) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, Uri.parse(uriString))
+                val frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: return@withContext null
+                val maxSide = maxOf(frame.width, frame.height)
+                val scaled = if (maxSide > maxDimensionPx && maxSide > 0) {
+                    val ratio = maxDimensionPx.toFloat() / maxSide.toFloat()
+                    Bitmap.createScaledBitmap(
+                        frame,
+                        (frame.width * ratio).toInt().coerceAtLeast(1),
+                        (frame.height * ratio).toInt().coerceAtLeast(1),
+                        true
+                    )
+                } else {
+                    frame
+                }
+                scaled.asImageBitmap()
+            } catch (_: Throwable) {
+                null
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+    }
+    return bitmap
+}
+
 // ============================================================================
 // Offline Local Media / PDF / Text Loaders (Pure Android SDK, zero network)
 // ============================================================================
@@ -391,6 +456,16 @@ fun EntityPreviewBanner(
             byteSize = entity.byteSize,
             width = entity.width,
             height = entity.height,
+            heightDp = 168.dp,
+            showPreviewPill = true,
+            onClick = onQuickPreview,
+            modifier = modifier
+        )
+        IndexBucket.VIDEOS -> VideoPreviewBanner(
+            fileName = entity.value,
+            uri = entity.uri,
+            byteSize = entity.byteSize,
+            durationMs = null,
             heightDp = 168.dp,
             showPreviewPill = true,
             onClick = onQuickPreview,
@@ -1648,8 +1723,420 @@ private fun FolderPreviewBanner(
 }
 
 // ============================================================================
-// Compact Inline Bubble Attachment Preview (for ThreadScreen)
+// 1b. Video Preview Banner (real MediaMetadataRetriever frame OR cinema mock)
 // ============================================================================
+
+@Composable
+private fun VideoPreviewBanner(
+    fileName: String,
+    uri: String?,
+    byteSize: Long?,
+    durationMs: Long?,
+    heightDp: Dp,
+    showPreviewPill: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val thumb = rememberLocalVideoThumbnail(uri, maxDimensionPx = if (heightDp > 220.dp) 1080 else 720)
+    val metaText = remember(durationMs, byteSize) {
+        buildList {
+            val dur = formatDurationMs(durationMs)
+            if (dur.isNotEmpty()) add(dur)
+            val sz = formatByteSize(byteSize)
+            if (sz.isNotEmpty()) add(sz)
+        }.joinToString(" · ")
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(heightDp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF0A1422))
+            .clickable(onClick = onClick)
+    ) {
+        if (thumb != null) {
+            Image(
+                bitmap = thumb,
+                contentDescription = fileName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(Color(0xFF0F172A), Color(0xFF083344), Color(0xFF1E1B4B))
+                    )
+                )
+                // Filmstrip sprocket bars top & bottom
+                val barCol = Color.White.copy(alpha = 0.08f)
+                val sprocketW = 14.dp.toPx()
+                val sprocketH = 8.dp.toPx()
+                val gap = 24.dp.toPx()
+                var x = 10.dp.toPx()
+                while (x < w - 10.dp.toPx()) {
+                    drawRoundRect(
+                        color = barCol,
+                        topLeft = Offset(x, 8.dp.toPx()),
+                        size = Size(sprocketW, sprocketH),
+                        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                    )
+                    drawRoundRect(
+                        color = barCol,
+                        topLeft = Offset(x, h - 16.dp.toPx()),
+                        size = Size(sprocketW, sprocketH),
+                        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                    )
+                    x += gap
+                }
+                // Subtle cyan diagonal sheen
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color(0xFF06B6D4).copy(alpha = 0.25f), Color.Transparent),
+                        center = Offset(w * 0.5f, h * 0.5f),
+                        radius = minOf(w, h) * 0.72f
+                    ),
+                    radius = minOf(w, h) * 0.72f
+                )
+            }
+        }
+
+        // Centered Play badge
+        Surface(
+            shape = CircleShape,
+            color = Color.Black.copy(alpha = 0.62f),
+            border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.85f)),
+            modifier = Modifier
+                .size(48.dp)
+                .align(Alignment.Center)
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = "Play video",
+                    tint = Color.White,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+        }
+
+        if (showPreviewPill) {
+            Surface(
+                color = Color(0xFF06B6D4).copy(alpha = 0.85f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Videocam,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = formatDurationMs(durationMs).ifEmpty { "VIDEO" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomStart)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))
+                    )
+                )
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = fileName,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (metaText.isNotEmpty()) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = metaText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Compact Inline Bubble Attachment Preview & X.com-Style Media Carousels
+// ============================================================================
+
+@Composable
+private fun CarouselFileCard(
+    fileName: String,
+    mimeType: String?,
+    byteSize: Long?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val badge = remember(fileName, mimeType) { fileExtensionBadge(fileName, mimeType) }
+    val badgeColor = Color(badge.accentColorArgb)
+    val sizeText = formatByteSize(byteSize)
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            .clickable(onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 48.dp, height = 60.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.White)
+                ) {
+                    ProceduralDocumentSheet(
+                        fileName = fileName,
+                        badge = badge,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                Surface(
+                    color = badgeColor.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text(
+                        text = badge.extLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = badgeColor,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = fileName,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val meta = listOf(badge.categoryLabel, sizeText).filter { it.isNotEmpty() }.joinToString(" · ")
+                if (meta.isNotEmpty()) {
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CarouselCounterPill(index: Int, total: Int, modifier: Modifier = Modifier) {
+    Surface(
+        color = Color.Black.copy(alpha = 0.62f),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+        modifier = modifier
+    ) {
+        Text(
+            text = "${index + 1} / $total",
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+        )
+    }
+}
+
+/**
+ * X.com-style horizontal swipeable carousel for message bubble attachments.
+ * - Single attachment fills the bubble cleanly.
+ * - 2+ attachments render side-by-side (`224.dp × 164.dp` cards) with a `"1 / N"` badge so the next
+ *   item peeks on the right edge to invite horizontal swiping.
+ */
+@Composable
+fun MediaCarouselRow(
+    attachments: List<Attachment>,
+    onAttachmentClick: (Attachment) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (attachments.isEmpty()) return
+    if (attachments.size == 1) {
+        AttachmentBubblePreview(
+            attachment = attachments.first(),
+            onClick = { onAttachmentClick(attachments.first()) },
+            modifier = modifier
+        )
+        return
+    }
+    LazyRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        itemsIndexed(attachments, key = { idx, att -> "${att.id}_$idx" }) { idx, att ->
+            val fileName = att.fileName?.takeIf { it.isNotBlank() }
+                ?: att.localUri.substringAfterLast('/').ifBlank { "attachment" }
+            val isImg = isImageAttachment(fileName, att.mimeType)
+            val isVid = isVideoAttachment(fileName, att.mimeType)
+
+            Box(
+                modifier = Modifier
+                    .size(width = 224.dp, height = 164.dp)
+                    .clip(RoundedCornerShape(14.dp))
+            ) {
+                when {
+                    isImg -> PhotoPreviewBanner(
+                        fileName = fileName,
+                        uri = att.localUri,
+                        byteSize = att.byteSize,
+                        width = att.width,
+                        height = att.height,
+                        heightDp = 164.dp,
+                        showPreviewPill = false,
+                        onClick = { onAttachmentClick(att) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    isVid -> VideoPreviewBanner(
+                        fileName = fileName,
+                        uri = att.localUri,
+                        byteSize = att.byteSize,
+                        durationMs = att.durationMs,
+                        heightDp = 164.dp,
+                        showPreviewPill = false,
+                        onClick = { onAttachmentClick(att) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    else -> CarouselFileCard(
+                        fileName = fileName,
+                        mimeType = att.mimeType,
+                        byteSize = att.byteSize,
+                        onClick = { onAttachmentClick(att) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                CarouselCounterPill(
+                    index = idx,
+                    total = attachments.size,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * X.com-style horizontal swipeable carousel for filtered in-thread media views (`IMAGES`, `VIDEOS`, `FILES`).
+ */
+@Composable
+fun EntityMediaCarouselRow(
+    entities: List<IndexedEntity>,
+    onEntityClick: (IndexedEntity) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (entities.isEmpty()) return
+    LazyRow(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        itemsIndexed(entities, key = { idx, ent -> "${ent.id}_$idx" }) { idx, ent ->
+            Box(
+                modifier = Modifier
+                    .size(width = 244.dp, height = 172.dp)
+                    .clip(RoundedCornerShape(14.dp))
+            ) {
+                when (ent.bucket) {
+                    IndexBucket.IMAGES -> PhotoPreviewBanner(
+                        fileName = ent.value,
+                        uri = ent.uri,
+                        byteSize = ent.byteSize,
+                        width = ent.width,
+                        height = ent.height,
+                        heightDp = 172.dp,
+                        showPreviewPill = false,
+                        onClick = { onEntityClick(ent) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    IndexBucket.VIDEOS -> VideoPreviewBanner(
+                        fileName = ent.value,
+                        uri = ent.uri,
+                        byteSize = ent.byteSize,
+                        durationMs = null,
+                        heightDp = 172.dp,
+                        showPreviewPill = false,
+                        onClick = { onEntityClick(ent) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    else -> CarouselFileCard(
+                        fileName = ent.value,
+                        mimeType = ent.mimeType,
+                        byteSize = ent.byteSize,
+                        onClick = { onEntityClick(ent) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                CarouselCounterPill(
+                    index = idx,
+                    total = entities.size,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                )
+            }
+        }
+    }
+}
 
 @Composable
 fun AttachmentBubblePreview(
@@ -1659,8 +2146,8 @@ fun AttachmentBubblePreview(
 ) {
     val fileName = attachment.fileName?.takeIf { it.isNotBlank() }
         ?: attachment.localUri.substringAfterLast('/').ifBlank { "attachment" }
-    val isImage = attachment.mimeType.lowercase(Locale.ROOT).startsWith("image/") ||
-        fileName.substringAfterLast('.', "").lowercase(Locale.ROOT) in setOf("png", "jpg", "jpeg", "webp", "gif", "heic", "heif")
+    val isImage = isImageAttachment(fileName, attachment.mimeType)
+    val isVideo = isVideoAttachment(fileName, attachment.mimeType)
 
     if (isImage) {
         PhotoPreviewBanner(
@@ -1671,6 +2158,17 @@ fun AttachmentBubblePreview(
             height = attachment.height,
             heightDp = 150.dp,
             showPreviewPill = false,
+            onClick = onClick,
+            modifier = modifier
+        )
+    } else if (isVideo) {
+        VideoPreviewBanner(
+            fileName = fileName,
+            uri = attachment.localUri,
+            byteSize = attachment.byteSize,
+            durationMs = attachment.durationMs,
+            heightDp = 156.dp,
+            showPreviewPill = true,
             onClick = onClick,
             modifier = modifier
         )
@@ -1838,6 +2336,15 @@ fun EntityQuickPreviewModal(
                                 showPreviewPill = false,
                                 onClick = {}
                             )
+                            IndexBucket.VIDEOS -> VideoPreviewBanner(
+                                fileName = entity.value,
+                                uri = entity.uri,
+                                byteSize = entity.byteSize,
+                                durationMs = null,
+                                heightDp = 260.dp,
+                                showPreviewPill = true,
+                                onClick = { if (isRealLocalUri(entity.uri)) onExternalAction(entity) }
+                            )
                             IndexBucket.FILES -> FilePreviewBanner(
                                 fileName = entity.value,
                                 uri = entity.uri,
@@ -1947,6 +2454,15 @@ fun EntityQuickPreviewModal(
                                         Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(8.dp))
                                         Text("Call Number", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                IndexBucket.VIDEOS -> {
+                                    if (isRealLocalUri(entity.uri)) {
+                                        Button(onClick = { onExternalAction(entity) }, modifier = Modifier.fillMaxWidth()) {
+                                            Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("Play Video", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                        }
                                     }
                                 }
                                 IndexBucket.IMAGES, IndexBucket.FILES -> {

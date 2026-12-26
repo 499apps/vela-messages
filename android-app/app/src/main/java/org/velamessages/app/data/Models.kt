@@ -326,6 +326,7 @@ enum class IndexBucket(val label: String, val shortLabel: String, val rustKey: S
     CHATS("Chats", "Chats", "chats"),
     FOLDERS("Folders", "Folders", "folder"),
     IMAGES("Images", "Photos", "image"),
+    VIDEOS("Videos", "Videos", "video"),
     FILES("Files", "Files", "file"),
     ADDRESSES("Addresses", "Addr", "address"),
     LINKS("Links", "Links", "link"),
@@ -461,7 +462,8 @@ data class AppSettings(
     val rcsMlsE2eeEnabled: Boolean = true,
     val webDavUrl: String = "",
     val webDavUsername: String = "",
-    val webDavAutoSync: Boolean = false
+    val webDavAutoSync: Boolean = false,
+    val threadNewestFirst: Boolean = false
 )
 
 data class PendingUndoMessage(

@@ -2,15 +2,20 @@ package org.velamessages.app
 
 import android.Manifest
 import android.content.Intent
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.fragment.app.FragmentActivity
+import org.velamessages.app.data.ThemeMode
 import org.velamessages.app.platform.notifications.VelaNotificationManager
 import org.velamessages.app.platform.telephony.SimHelper
 import org.velamessages.app.platform.telephony.TelephonySyncWorker
@@ -43,6 +48,23 @@ class MainActivity : FragmentActivity() {
         val app = application as VelaApplication
         setContent {
             val settings by app.repository.settings.collectAsState()
+            val systemDark = isSystemInDarkTheme()
+            val useDark = when (settings.themeMode) {
+                ThemeMode.SYSTEM -> systemDark
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+            LaunchedEffect(useDark) {
+                val barStyle = if (useDark) {
+                    SystemBarStyle.dark(Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(
+                    statusBarStyle = barStyle,
+                    navigationBarStyle = barStyle
+                )
+            }
             VelaTheme(settings = settings) {
                 VelaNavHost(
                     activity = this,

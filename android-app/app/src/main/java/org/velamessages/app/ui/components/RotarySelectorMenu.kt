@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Pin
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -89,6 +90,7 @@ fun IndexBucket.icon(): ImageVector = when (this) {
     IndexBucket.CHATS -> Icons.Default.ChatBubble
     IndexBucket.FOLDERS -> Icons.Default.Folder
     IndexBucket.IMAGES -> Icons.Default.Image
+    IndexBucket.VIDEOS -> Icons.Default.Videocam
     IndexBucket.FILES -> Icons.AutoMirrored.Filled.InsertDriveFile
     IndexBucket.ADDRESSES -> Icons.Default.LocationOn
     IndexBucket.LINKS -> Icons.Default.Link
@@ -101,6 +103,7 @@ fun IndexBucket.orbColor(): Color = when (this) {
     IndexBucket.CHATS -> Color(0xFF0EA5E9)     // Sky Blue
     IndexBucket.FOLDERS -> Color(0xFFF97316)   // Orange
     IndexBucket.IMAGES -> Color(0xFFEAB308)    // Warm Gold
+    IndexBucket.VIDEOS -> Color(0xFF06B6D4)    // Cyan
     IndexBucket.FILES -> Color(0xFF10B981)     // Emerald
     IndexBucket.ADDRESSES -> Color(0xFFEF4444) // Coral Red
     IndexBucket.LINKS -> Color(0xFF8B5CF6)     // Violet
@@ -244,11 +247,13 @@ fun SmallRotaryFab(
     activeBucket: IndexBucket,
     bucketCounts: Map<IndexBucket, Int>,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    buckets: List<IndexBucket> = IndexBucket.entries,
+    labelOverrides: Map<IndexBucket, String> = emptyMap()
 ) {
     val context = LocalContext.current
     val view = LocalView.current
-    val buckets = IndexBucket.entries
+    val activeLabel = labelOverrides[activeBucket] ?: activeBucket.label
 
     Row(
         modifier = modifier,
@@ -266,10 +271,12 @@ fun SmallRotaryFab(
                 }
             ) {
                 Text(
-                    text = "${activeBucket.label} · ${bucketCounts[activeBucket] ?: 0}",
+                    text = "$activeLabel · ${bucketCounts[activeBucket] ?: 0}",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                 )
             }
@@ -334,15 +341,17 @@ fun RotarySelectorOverlay(
     activeBucket: IndexBucket,
     bucketCounts: Map<IndexBucket, Int>,
     onSelectBucket: (IndexBucket) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    buckets: List<IndexBucket> = IndexBucket.entries,
+    labelOverrides: Map<IndexBucket, String> = emptyMap()
 ) {
     val context = LocalContext.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
-    val buckets = IndexBucket.entries
-    val stepDeg = 360f / buckets.size // 45° per bucket (8 buckets)
+    val safeBuckets = if (buckets.isEmpty()) IndexBucket.entries else buckets
+    val stepDeg = 360f / safeBuckets.size
     val wheelAngle = remember { Animatable(0f) }
-    var lastDetentBucket by remember { mutableIntStateOf(buckets.indexOf(activeBucket).coerceAtLeast(0)) }
+    var lastDetentBucket by remember(safeBuckets) { mutableIntStateOf(safeBuckets.indexOf(activeBucket).coerceAtLeast(0)) }
     var lastMicroTickStep by remember { mutableIntStateOf(0) }
 
     fun normalizeDeg(deg: Float): Float {
@@ -357,12 +366,12 @@ fun RotarySelectorOverlay(
         // Closest `i` minimizes |(i * stepDeg + angleDeg) mod 360|.
         val raw = (-angleDeg / stepDeg)
         val rounded = raw.roundToInt()
-        return ((rounded % buckets.size) + buckets.size) % buckets.size
+        return ((rounded % safeBuckets.size) + safeBuckets.size) % safeBuckets.size
     }
 
-    LaunchedEffect(visible, activeBucket) {
+    LaunchedEffect(visible, activeBucket, safeBuckets) {
         if (visible) {
-            val idx = buckets.indexOf(activeBucket).coerceAtLeast(0)
+            val idx = safeBuckets.indexOf(activeBucket).coerceAtLeast(0)
             val targetAngle = -idx * stepDeg
             wheelAngle.snapTo(targetAngle)
             lastDetentBucket = idx
@@ -413,7 +422,8 @@ fun RotarySelectorOverlay(
 
         val currentAngle = wheelAngle.value
         val focusedIndex = bucketIndexAtApex(currentAngle)
-        val focusedBucket = buckets[focusedIndex]
+        val focusedBucket = safeBuckets[focusedIndex]
+        val focusedLabel = labelOverrides[focusedBucket] ?: focusedBucket.label
         val focusedCount = bucketCounts[focusedBucket] ?: 0
 
         Box(
@@ -429,7 +439,7 @@ fun RotarySelectorOverlay(
                     .requiredSize(wheelDiameterDp)
                     .align(Alignment.BottomEnd)
                     .offset(x = wheelRadiusDp - centerPeekDp)
-                    .pointerInput(Unit) {
+                    .pointerInput(safeBuckets) {
                         val cx = size.width / 2f
                         val cy = size.height / 2f
                         var lastTouchAngle = 0f
@@ -613,8 +623,8 @@ fun RotarySelectorOverlay(
                         style = Stroke(width = 1.5.dp.toPx())
                     )
 
-                    // 45 rotating knurl tick marks around outer bezel (5 per bucket for 9 buckets, tall every 5th)
-                    val tickCount = buckets.size * 5
+                    // Rotating knurl tick marks around outer bezel (5 per bucket, tall every 5th)
+                    val tickCount = safeBuckets.size * 5
                     for (t in 0 until tickCount) {
                         val deg = (t * (360f / tickCount)) + currentAngle
                         val rad = Math.toRadians(deg.toDouble())
@@ -650,7 +660,8 @@ fun RotarySelectorOverlay(
                 }
 
                 // Orbiting Orbs (3 clearly visible along the left-facing arc: upper, 9 o'clock apex, lower)
-                buckets.forEachIndexed { idx, bucket ->
+                safeBuckets.forEachIndexed { idx, bucket ->
+                    val orbLabel = labelOverrides[bucket] ?: bucket.label
                     val rawAngle = 180f + idx * stepDeg + currentAngle
                     val distFromApex = abs(normalizeDeg(rawAngle - 180f))
                     if (distFromApex > 108f) return@forEachIndexed
@@ -710,7 +721,7 @@ fun RotarySelectorOverlay(
                         ) {
                             Icon(
                                 imageVector = bucket.icon(),
-                                contentDescription = bucket.label,
+                                contentDescription = orbLabel,
                                 tint = Color.White,
                                 modifier = Modifier.size(21.dp)
                             )
@@ -759,12 +770,12 @@ fun RotarySelectorOverlay(
                     ) {
                         Icon(
                             imageVector = focusedBucket.icon(),
-                            contentDescription = focusedBucket.label,
+                            contentDescription = focusedLabel,
                             tint = focusedBucket.orbColor(),
                             modifier = Modifier.size(22.dp)
                         )
                         Text(
-                            text = focusedBucket.label,
+                            text = focusedLabel,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,

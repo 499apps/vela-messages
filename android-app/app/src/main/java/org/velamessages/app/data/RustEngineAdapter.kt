@@ -117,13 +117,23 @@ class RustEngineAdapter : VelaCoreBridge {
         val body = message.body
         val shortSnippet = if (body.length > 100) body.take(100) + "…" else body
 
-        // 1. Attachments (route image/* & photo extensions into IMAGES; others into FILES)
+        // 1. Attachments (route image/* -> IMAGES, video/* -> VIDEOS, others -> FILES)
         message.attachments.forEach { att ->
             val fname = att.fileName?.takeIf { it.isNotBlank() }
                 ?: att.localUri.substringAfterLast('/').ifBlank { "attachment" }
-            val isImg = att.mimeType.lowercase(Locale.ROOT).startsWith("image/") || isImageFile(fname)
-            val bucket = if (isImg) IndexBucket.IMAGES else IndexBucket.FILES
-            val label = if (isImg) "Photo · ${att.mimeType}" else "$fname · ${att.mimeType}"
+            val lowerMime = att.mimeType.lowercase(Locale.ROOT)
+            val isImg = lowerMime.startsWith("image/") || isImageFile(fname)
+            val isVid = !isImg && (lowerMime.startsWith("video/") || isVideoFile(fname))
+            val bucket = when {
+                isImg -> IndexBucket.IMAGES
+                isVid -> IndexBucket.VIDEOS
+                else -> IndexBucket.FILES
+            }
+            val label = when {
+                isImg -> "Photo · ${att.mimeType}"
+                isVid -> "Video · ${att.mimeType}"
+                else -> "$fname · ${att.mimeType}"
+            }
             addUnique(
                 bucket = bucket,
                 value = fname,
@@ -150,19 +160,25 @@ class RustEngineAdapter : VelaCoreBridge {
             addUnique(IndexBucket.LINKS, url, host, shortSnippet, uri = url)
         }
 
-        // 3. Inline file / photo references
+        // 3. Inline file / photo / video references
         val lowerUrls = urls.map { it.lowercase(Locale.ROOT) }
         INLINE_FILE_REGEX.findAll(body).forEach { m ->
             val fname = m.groupValues[1].trim()
             if (lowerUrls.none { it.contains(fname.lowercase(Locale.ROOT)) }) {
                 val ext = fname.substringAfterLast('.', "file").uppercase(Locale.ROOT)
                 val isImg = isImageFile(fname)
-                addUnique(
-                    if (isImg) IndexBucket.IMAGES else IndexBucket.FILES,
-                    fname,
-                    if (isImg) "$ext photo" else "$ext file",
-                    shortSnippet
-                )
+                val isVid = !isImg && isVideoFile(fname)
+                val bucket = when {
+                    isImg -> IndexBucket.IMAGES
+                    isVid -> IndexBucket.VIDEOS
+                    else -> IndexBucket.FILES
+                }
+                val label = when {
+                    isImg -> "$ext photo"
+                    isVid -> "$ext video"
+                    else -> "$ext file"
+                }
+                addUnique(bucket, fname, label, shortSnippet)
             }
         }
 
@@ -554,9 +570,11 @@ class RustEngineAdapter : VelaCoreBridge {
         private val UPDATE_HINT_REGEX = Regex("\\b(shipped|delivered|out for delivery|tracking|flight|gate|appointment|confirmed)\\b")
         private val AMOUNT_REGEX = Regex("(\\$|USD|₹|INR|Rs\\.?|€|EUR|£|GBP)\\s*([\\d,]+(?:\\.\\d{1,2})?)", RegexOption.IGNORE_CASE)
         private val URL_INDEX_REGEX = Regex("\\b(?:https?://|www\\.)[^\\s<>\"']+", RegexOption.IGNORE_CASE)
-        private val INLINE_FILE_REGEX = Regex("\\b([A-Za-z0-9][A-Za-z0-9._-]{0,80}\\.(?:pdf|docx?|xlsx?|pptx?|csv|zip|rar|7z|png|jpe?g|webp|gif|heic|heif|mp4|mov|mp3|wav|ics|txt|apk))\\b", RegexOption.IGNORE_CASE)
+        private val INLINE_FILE_REGEX = Regex("\\b([A-Za-z0-9][A-Za-z0-9._-]{0,80}\\.(?:pdf|docx?|xlsx?|pptx?|csv|zip|rar|7z|png|jpe?g|webp|gif|heic|heif|mp4|mov|webm|mkv|3gp|m4v|avi|mp3|wav|ics|txt|apk))\\b", RegexOption.IGNORE_CASE)
         private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "heic", "heif")
+        private val VIDEO_EXTENSIONS = setOf("mp4", "mov", "webm", "mkv", "3gp", "m4v", "avi")
         private fun isImageFile(name: String): Boolean = name.substringAfterLast('.', "").lowercase(Locale.ROOT) in IMAGE_EXTENSIONS
+        private fun isVideoFile(name: String): Boolean = name.substringAfterLast('.', "").lowercase(Locale.ROOT) in VIDEO_EXTENSIONS
         private val ADDRESS_INDEX_REGEX = Regex("\\b(\\d{1,5}\\s+(?:[A-Z0-9][a-zA-Z0-9.'-]*\\s+){1,4}(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Boulevard|Dr|Drive|Ln|Lane|Way|Ct|Court|Pl|Place|Pkwy|Parkway|Terrace|Ter|Cir|Circle|Hwy|Highway)\\.?(?:\\s*(?:Apt|Suite|Ste|Unit|#)\\s*[A-Za-z0-9-]+)?(?:\\s*,\\s*[A-Za-z .'-]+,\\s*[A-Z]{2}\\s+\\d{5}(?:-\\d{4})?)?)", RegexOption.IGNORE_CASE)
         private val TRACKING_INDEX_REGEX = Regex("(?:\\b(?:tracking|awb|pnr|ref|reference|confirmation|order)\\s*(?:#|no\\.?|id|code)?\\s*[:#-]?\\s*)([A-Z0-9-]{5,22})\\b|\\b(1Z[0-9A-Z]{16})\\b", RegexOption.IGNORE_CASE)
         private val EMAIL_INDEX_REGEX = Regex("\\b([a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,10})\\b", RegexOption.IGNORE_CASE)

@@ -319,6 +319,7 @@ class VelaRepository(
                 val preview = latest.body.ifBlank {
                     when {
                         latest.attachments.any { it.mimeType.startsWith("image/") } -> "📷 Photo"
+                        latest.attachments.any { it.mimeType.startsWith("video/") } -> "🎬 Video"
                         latest.attachments.isNotEmpty() -> "📎 ${latest.attachments.first().fileName ?: "Attachment"}"
                         else -> ""
                     }
@@ -795,6 +796,7 @@ class VelaRepository(
             IndexBucket.CHATS to activeChats,
             IndexBucket.FOLDERS to _folders.value.size,
             IndexBucket.IMAGES to ents.count { it.bucket == IndexBucket.IMAGES },
+            IndexBucket.VIDEOS to ents.count { it.bucket == IndexBucket.VIDEOS },
             IndexBucket.FILES to ents.count { it.bucket == IndexBucket.FILES },
             IndexBucket.ADDRESSES to ents.count { it.bucket == IndexBucket.ADDRESSES },
             IndexBucket.LINKS to ents.count { it.bucket == IndexBucket.LINKS },
@@ -802,6 +804,32 @@ class VelaRepository(
             IndexBucket.EMAILS to ents.count { it.bucket == IndexBucket.EMAILS },
             IndexBucket.PHONES to ents.count { it.bucket == IndexBucket.PHONES }
         )
+    }
+
+    fun conversationIndexBucketCounts(conversationId: String): Map<IndexBucket, Int> {
+        val ents = _indexedEntities.value.filter { it.conversationId == conversationId }
+        val msgCount = _messagesByConversation.value[conversationId].orEmpty().size
+        return mapOf(
+            IndexBucket.CHATS to msgCount,
+            IndexBucket.IMAGES to ents.count { it.bucket == IndexBucket.IMAGES },
+            IndexBucket.VIDEOS to ents.count { it.bucket == IndexBucket.VIDEOS },
+            IndexBucket.FILES to ents.count { it.bucket == IndexBucket.FILES },
+            IndexBucket.ADDRESSES to ents.count { it.bucket == IndexBucket.ADDRESSES },
+            IndexBucket.LINKS to ents.count { it.bucket == IndexBucket.LINKS },
+            IndexBucket.CODES to ents.count { it.bucket == IndexBucket.CODES },
+            IndexBucket.EMAILS to ents.count { it.bucket == IndexBucket.EMAILS },
+            IndexBucket.PHONES to ents.count { it.bucket == IndexBucket.PHONES }
+        )
+    }
+
+    fun searchConversationIndexedBucket(
+        conversationId: String,
+        bucket: IndexBucket,
+        query: String = ""
+    ): List<IndexedEntity> {
+        if (bucket == IndexBucket.CHATS || bucket == IndexBucket.FOLDERS) return emptyList()
+        val scoped = _indexedEntities.value.filter { it.conversationId == conversationId }
+        return bridge.rankIndexedEntities(scoped, bucket, query)
     }
 
     fun indexedEntitiesForMessage(messageId: String): List<IndexedEntity> =
@@ -982,7 +1010,8 @@ class VelaRepository(
             rcsMlsE2eeEnabled = p.getBoolean("rcs_mls_enabled", true),
             webDavUrl = p.getString("webdav_url", "").orEmpty(),
             webDavUsername = p.getString("webdav_user", "").orEmpty(),
-            webDavAutoSync = p.getBoolean("webdav_auto", false)
+            webDavAutoSync = p.getBoolean("webdav_auto", false),
+            threadNewestFirst = p.getBoolean("thread_newest_first", false)
         )
     }
 
@@ -1007,6 +1036,7 @@ class VelaRepository(
             putString("webdav_url", s.webDavUrl)
             putString("webdav_user", s.webDavUsername)
             putBoolean("webdav_auto", s.webDavAutoSync)
+            putBoolean("thread_newest_first", s.threadNewestFirst)
             apply()
         }
     }
