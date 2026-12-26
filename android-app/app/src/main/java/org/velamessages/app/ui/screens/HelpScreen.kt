@@ -1,5 +1,8 @@
 package org.velamessages.app.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -34,9 +38,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.velamessages.app.ui.components.FeedbackFormDialog
 
 data class HelpItem(
     val badge: String?,
@@ -237,7 +244,9 @@ private val HELP_SECTIONS = listOf(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HelpScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
     var query by remember { mutableStateOf("") }
+    var showFeedbackDialog by remember { mutableStateOf(false) }
 
     val filteredSections = remember(query) {
         val needle = query.trim().lowercase()
@@ -353,8 +362,64 @@ fun HelpScreen(onBack: () -> Unit) {
                         }
                     }
                 }
+                item(key = "feedback_cta_card") {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Have a feature idea or improvement?",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "100% zero telemetry: submits only via your GitHub browser or email app — never automatically.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(
+                                onClick = { showFeedbackDialog = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("help_open_feedback_button")
+                            ) {
+                                Text(
+                                    text = "Request Feature / Send Feedback",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+
+    if (showFeedbackDialog) {
+        FeedbackFormDialog(
+            onDismiss = { showFeedbackDialog = false },
+            onOpenUrl = { url ->
+                showFeedbackDialog = false
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                }.onFailure {
+                    Toast.makeText(context, "No browser app found to open GitHub", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onSendEmail = { mailtoUri ->
+                showFeedbackDialog = false
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse(mailtoUri)))
+                }.onFailure {
+                    Toast.makeText(context, "No email app found on this device", Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
     }
 }
 

@@ -1,0 +1,40 @@
+name: Feature or Improvement Request
+description: Suggest a new feature, performance improvement, or UI/UX refinement for Vela Messages.
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve **Vela Messages**! Please **do not** include private SMS contents, phone numbers, or account details.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Feature Request
+        - Performance Improvement
+        - UI / UX Polish
+        - Rotary Dial & Search
+        - Media, Reactions & GIFs
+        - Dual-SIM / SMS / MMS / RCS
+        - Backup, Sync & Privacy
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like improved or added?
+      placeholder: Describe the feature, bottleneck, or workflow improvement clearly.
+    validations:
+      required: true
+  - type: textarea
+    id: benefit
+    attributes:
+      label: Why does this help? (Optional)
+      placeholder: Share how you would use this day-to-day.
+  - type: input
+    id: version
+    attributes:
+      label: App version & Android API / phone model (Optional)
+      placeholder: e.g., v1.2.2 (Build 16), Android 15, Pixel 8

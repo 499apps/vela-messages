@@ -1,0 +1,7 @@
+Performance & Feedback Release (v1.2.3):
+- Faster cold start with async SQLite & Rust engine hydration
+- Incremental SQLite writes (no full-table rewrites on reactions, stars, sends, or imports)
+- Incremental O(1) entity indexing & single-pass rotary bucket counts
+- Shared LRU memory cache for photo, video & PDF thumbnails (smoother scrolling)
+- Scoped thread flows, debounced draft saves & off-main inbox search
+- New zero-telemetry Feature Request / Feedback form in Settings & Help

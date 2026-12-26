@@ -26,7 +26,9 @@ class VelaRepository(
     val bridge: VelaCoreBridge = RustEngineAdapter(),
     private val prefs: SharedPreferences? = null,
     seedSampleData: Boolean = true,
-    private val localDb: VelaLocalDatabase? = null
+    private val localDb: VelaLocalDatabase? = null,
+    asyncInit: Boolean = false,
+    private val backgroundBootstrap: (() -> Unit)? = null
 ) {
     private val _conversations = MutableStateFlow<List<Conversation>>(emptyList())
     val conversations: StateFlow<List<Conversation>> = _conversations.asStateFlow()
@@ -88,6 +90,15 @@ class VelaRepository(
     private val _indexedEntities = MutableStateFlow<List<IndexedEntity>>(emptyList())
     val indexedEntities: StateFlow<List<IndexedEntity>> = _indexedEntities.asStateFlow()
 
+    private val _entitiesByMessageId = MutableStateFlow<Map<String, List<IndexedEntity>>>(emptyMap())
+    val entitiesByMessageId: StateFlow<Map<String, List<IndexedEntity>>> = _entitiesByMessageId.asStateFlow()
+
+    private val _entitiesByConversationId = MutableStateFlow<Map<String, List<IndexedEntity>>>(emptyMap())
+    val entitiesByConversationId: StateFlow<Map<String, List<IndexedEntity>>> = _entitiesByConversationId.asStateFlow()
+
+    private val _isHydrating = MutableStateFlow(false)
+    val isHydrating: StateFlow<Boolean> = _isHydrating.asStateFlow()
+
     private val _recentEmojis = MutableStateFlow(loadRecentEmojis())
     val recentEmojis: StateFlow<List<String>> = _recentEmojis.asStateFlow()
 
@@ -100,11 +111,36 @@ class VelaRepository(
     private val _dedupKeys = mutableSetOf<String>()
 
     init {
-        val loadedFromDb = localDb?.let { db ->
-            runCatching {
-                if (!db.isEmpty()) db.loadSnapshot() else null
-            }.getOrNull()
+        if (asyncInit && (localDb != null || backgroundBootstrap != null)) {
+            _isHydrating.value = true
+            persistScope.launch {
+                try {
+                    runCatching { backgroundBootstrap?.invoke() }
+                    val loadedFromDb = localDb?.let { db ->
+                        runCatching {
+                            if (!db.isEmpty()) db.loadSnapshot() else null
+                        }.getOrNull()
+                    }
+                    applyInitialSnapshotOrSeed(loadedFromDb, seedSampleData)
+                } finally {
+                    _isHydrating.value = false
+                }
+            }
+        } else {
+            runCatching { backgroundBootstrap?.invoke() }
+            val loadedFromDb = localDb?.let { db ->
+                runCatching {
+                    if (!db.isEmpty()) db.loadSnapshot() else null
+                }.getOrNull()
+            }
+            applyInitialSnapshotOrSeed(loadedFromDb, seedSampleData)
         }
+    }
+
+    private fun applyInitialSnapshotOrSeed(
+        loadedFromDb: PersistedSnapshot?,
+        seedSampleData: Boolean
+    ) {
         if (loadedFromDb != null && (loadedFromDb.conversations.isNotEmpty() || loadedFromDb.cloudTargets.isNotEmpty())) {
             _conversations.value = loadedFromDb.conversations
             _messagesByConversation.value = loadedFromDb.messagesByConversation
@@ -115,17 +151,19 @@ class VelaRepository(
             _scheduledMessages.value = loadedFromDb.scheduledMessages
             _cloudBackupTargets.value = loadedFromDb.cloudTargets
             loadedFromDb.messagesByConversation.values.flatten().forEach { m ->
-                _dedupKeys.add(
-                    m.dedupKey.ifBlank {
-                        bridge.computeDedupKey(
-                            m.androidMsgId,
-                            normalizeAddress(m.senderAddress),
-                            m.timestamps.sentAtMs,
-                            m.direction,
-                            m.body
-                        )
-                    }
-                )
+                synchronized(_dedupKeys) {
+                    _dedupKeys.add(
+                        m.dedupKey.ifBlank {
+                            bridge.computeDedupKey(
+                                m.androidMsgId,
+                                normalizeAddress(m.senderAddress),
+                                m.timestamps.sentAtMs,
+                                m.direction,
+                                m.body
+                            )
+                        }
+                    )
+                }
             }
             rebuildEntityIndex()
         } else if (seedSampleData) {
@@ -148,15 +186,17 @@ class VelaRepository(
                 )
             )
             msgs.values.flatten().forEach { m ->
-                _dedupKeys.add(
-                    bridge.computeDedupKey(
-                        m.androidMsgId,
-                        normalizeAddress(m.senderAddress),
-                        m.timestamps.sentAtMs,
-                        m.direction,
-                        m.body
+                synchronized(_dedupKeys) {
+                    _dedupKeys.add(
+                        bridge.computeDedupKey(
+                            m.androidMsgId,
+                            normalizeAddress(m.senderAddress),
+                            m.timestamps.sentAtMs,
+                            m.direction,
+                            m.body
+                        )
                     )
-                )
+                }
             }
             rebuildEntityIndex()
         }
@@ -265,19 +305,42 @@ class VelaRepository(
         var imported = 0
         var skipped = 0
 
+        val threadIdToIdx = HashMap<Long, Int>(convList.size * 2)
+        val singleKeyToIdx = HashMap<String, Int>(convList.size * 2)
+        val groupKeysToIdx = HashMap<Set<String>, Int>()
+
+        fun registerConvInMaps(idx: Int, conv: Conversation) {
+            conv.androidThreadId?.takeIf { it > 0L }?.let { threadIdToIdx[it] = idx }
+            if (conv.isGroup) {
+                groupKeysToIdx[conv.participants.map { canonicalPhoneMatchKey(it) }.toSet()] = idx
+            } else {
+                conv.participants.forEach { p ->
+                    val k = canonicalPhoneMatchKey(p)
+                    if (k.isNotEmpty()) singleKeyToIdx.putIfAbsent(k, idx)
+                }
+            }
+        }
+        convList.forEachIndexed { idx, conv -> registerConvInMaps(idx, conv) }
+
         fun findOrCreateConv(item: HistoricalMessageInput): Conversation {
             val parts = item.participants.map { it.trim() }.filter { it.isNotEmpty() }
                 .ifEmpty { listOf(item.senderAddress.ifBlank { "Unknown" }) }
             val isGroup = parts.size > 1
             val targetKeys = parts.map { canonicalPhoneMatchKey(it) }.toSet()
 
-            val idx = convList.indexOfFirst { conv ->
-                when {
-                    item.androidThreadId != null && item.androidThreadId > 0L && conv.androidThreadId == item.androidThreadId -> true
-                    !isGroup && !conv.isGroup && conv.participants.any { canonicalPhoneMatchKey(it) in targetKeys } -> true
-                    isGroup && conv.isGroup && conv.participants.map { canonicalPhoneMatchKey(it) }.toSet() == targetKeys -> true
-                    else -> false
+            val idx = run {
+                val tid = item.androidThreadId?.takeIf { it > 0L }
+                if (tid != null) {
+                    threadIdToIdx[tid]?.let { return@run it }
                 }
+                if (!isGroup) {
+                    for (k in targetKeys) {
+                        singleKeyToIdx[k]?.let { return@run it }
+                    }
+                } else {
+                    groupKeysToIdx[targetKeys]?.let { return@run it }
+                }
+                -1
             }
             if (idx >= 0) {
                 val existing = convList[idx]
@@ -286,6 +349,7 @@ class VelaRepository(
                     androidThreadId = existing.androidThreadId ?: item.androidThreadId?.takeIf { it > 0L }
                 )
                 convList[idx] = updated
+                registerConvInMaps(idx, updated)
                 return updated
             }
             val created = Conversation(
@@ -297,7 +361,9 @@ class VelaRepository(
                 category = InboxCategory.PERSONAL,
                 lastMessageAtMs = item.receivedAtMs
             )
+            val newIdx = convList.size
             convList.add(created)
+            registerConvInMaps(newIdx, created)
             return created
         }
 
@@ -316,7 +382,7 @@ class VelaRepository(
                     item.body
                 )
             }
-            if (!_dedupKeys.add(dedup)) {
+            if (!synchronized(_dedupKeys) { _dedupKeys.add(dedup) }) {
                 skipped++
                 continue
             }
@@ -416,7 +482,7 @@ class VelaRepository(
         if (rebuildIndex) {
             rebuildEntityIndex()
         }
-        schedulePersist()
+        persistIncrementalConversations(touchedConvIds, includeMessages = true)
         return imported to skipped
     }
 
@@ -446,23 +512,35 @@ class VelaRepository(
     fun applySwipeAction(conversationId: String, action: SwipeAction) {
         when (action) {
             SwipeAction.NONE -> Unit
-            SwipeAction.ARCHIVE -> _conversations.update { list ->
-                list.map { if (it.id == conversationId) it.copy(isArchived = !it.isArchived) else it }
+            SwipeAction.ARCHIVE -> {
+                _conversations.update { list ->
+                    list.map { if (it.id == conversationId) it.copy(isArchived = !it.isArchived) else it }
+                }
+                persistIncrementalConversations(setOf(conversationId))
             }
             SwipeAction.DELETE -> softDeleteConversation(conversationId)
-            SwipeAction.MARK_READ_UNREAD -> _conversations.update { list ->
-                list.map {
-                    if (it.id == conversationId) {
-                        it.copy(unreadCount = if (it.unreadCount > 0) 0 else 1)
-                    } else it
+            SwipeAction.MARK_READ_UNREAD -> {
+                _conversations.update { list ->
+                    list.map {
+                        if (it.id == conversationId) {
+                            it.copy(unreadCount = if (it.unreadCount > 0) 0 else 1)
+                        } else it
+                    }
                 }
+                persistIncrementalConversations(setOf(conversationId))
             }
             SwipeAction.PIN_TOGGLE -> togglePin(conversationId)
-            SwipeAction.MUTE_TOGGLE -> _conversations.update { list ->
-                list.map { if (it.id == conversationId) it.copy(isMuted = !it.isMuted) else it }
+            SwipeAction.MUTE_TOGGLE -> {
+                _conversations.update { list ->
+                    list.map { if (it.id == conversationId) it.copy(isMuted = !it.isMuted) else it }
+                }
+                persistIncrementalConversations(setOf(conversationId))
             }
-            SwipeAction.MOVE_TO_VAULT -> _conversations.update { list ->
-                list.map { if (it.id == conversationId) it.copy(isVaultLocked = !it.isVaultLocked) else it }
+            SwipeAction.MOVE_TO_VAULT -> {
+                _conversations.update { list ->
+                    list.map { if (it.id == conversationId) it.copy(isVaultLocked = !it.isVaultLocked) else it }
+                }
+                persistIncrementalConversations(setOf(conversationId))
             }
             SwipeAction.CALL -> Unit // Handled by UI layer launching ACTION_DIAL
         }
@@ -478,6 +556,7 @@ class VelaRepository(
                 } else it
             }
         }
+        persistIncrementalConversations(setOf(conversationId))
     }
 
     fun markConversationRead(conversationId: String) {
@@ -488,6 +567,7 @@ class VelaRepository(
             val msgs = map[conversationId] ?: return@update map
             map + (conversationId to msgs.map { it.copy(isRead = true) })
         }
+        persistIncrementalConversations(setOf(conversationId), includeMessages = true)
     }
 
     fun softDeleteConversation(conversationId: String) {
@@ -495,18 +575,24 @@ class VelaRepository(
         _conversations.update { list ->
             list.map { if (it.id == conversationId) it.copy(deletedAtMs = now, isPinned = false) else it }
         }
+        removeEntitiesForConversations(setOf(conversationId))
+        persistIncrementalConversations(setOf(conversationId))
     }
 
     fun restoreConversation(conversationId: String) {
         _conversations.update { list ->
             list.map { if (it.id == conversationId) it.copy(deletedAtMs = null) else it }
         }
+        rebuildEntityIndex()
+        persistIncrementalConversations(setOf(conversationId))
     }
 
     fun emptyTrash() {
         val trashedIds = _conversations.value.filter { it.deletedAtMs != null }.map { it.id }.toSet()
         _conversations.update { list -> list.filter { it.deletedAtMs == null } }
         _messagesByConversation.update { map -> map.filterKeys { it !in trashedIds } }
+        removeEntitiesForConversations(trashedIds)
+        persistDeleteConversations(trashedIds)
     }
 
     fun purgeExpiredTrashAndOtps(nowMs: Long = System.currentTimeMillis()) {
@@ -536,15 +622,20 @@ class VelaRepository(
     }
 
     fun updateDraft(conversationId: String, draft: String) {
+        val normalized = draft.ifEmpty { null }
+        val existing = _conversations.value.firstOrNull { it.id == conversationId } ?: return
+        if (existing.draftText == normalized) return
         _conversations.update { list ->
-            list.map { if (it.id == conversationId) it.copy(draftText = draft.ifEmpty { null }) else it }
+            list.map { if (it.id == conversationId) it.copy(draftText = normalized) else it }
         }
+        persistIncrementalConversations(setOf(conversationId))
     }
 
     fun updateContactTag(conversationId: String, tag: String?) {
         _conversations.update { list ->
             list.map { if (it.id == conversationId) it.copy(contactTag = tag?.takeIf(String::isNotBlank)) else it }
         }
+        persistIncrementalConversations(setOf(conversationId))
     }
 
     fun assignFolder(conversationId: String, folderId: String, assign: Boolean) {
@@ -558,6 +649,7 @@ class VelaRepository(
                 }
             }
         }
+        persistIncrementalConversations(setOf(conversationId))
     }
 
     fun createFolder(name: String, colorArgb: Long = 0xFF38BDF8L): CustomFolder {
@@ -567,11 +659,18 @@ class VelaRepository(
             sortOrder = _folders.value.size
         )
         _folders.update { it + folder }
+        localDb?.let { db ->
+            val snapshot = _folders.value
+            persistScope.launch { runCatching { db.saveFolders(snapshot) } }
+        }
         return folder
     }
 
     fun updateThreadCustomization(customization: ThreadCustomization) {
         _customizations.update { it + (customization.conversationId to customization) }
+        localDb?.let { db ->
+            persistScope.launch { runCatching { db.saveCustomization(customization) } }
+        }
     }
 
     fun customizationFor(conversationId: String): ThreadCustomization =
@@ -606,7 +705,7 @@ class VelaRepository(
             MessageDirection.INCOMING,
             body
         )
-        if (!_dedupKeys.add(dedup)) {
+        if (!synchronized(_dedupKeys) { _dedupKeys.add(dedup) }) {
             return null
         }
 
@@ -706,7 +805,8 @@ class VelaRepository(
             _passbookCards.update { (listOf(card) + it).distinctBy { c -> passbookDedupKey(c) } }
         }
 
-        rebuildEntityIndex()
+        indexMessageIncremental(msg, conv.title)
+        persistIncrementalSingleMessage(conv.id, msg)
         return Pair(msg, otp)
     }
 
@@ -754,7 +854,8 @@ class VelaRepository(
                 } else it
             }
         }
-        rebuildEntityIndex()
+        indexMessageIncremental(msg, conv.title)
+        persistIncrementalSingleMessage(conversationId, msg)
         return msg
     }
 
@@ -773,6 +874,8 @@ class VelaRepository(
         _messagesByConversation.update { map ->
             map.mapValues { (_, list) -> list.filter { it.id != messageId } }
         }
+        removeEntitiesForMessages(setOf(messageId))
+        persistDeleteMessages(setOf(messageId))
     }
 
     fun setPendingUndo(info: PendingUndoMessage?) {
@@ -813,7 +916,9 @@ class VelaRepository(
         if (added && sender.equals("Me", ignoreCase = true)) {
             recordRecentEmoji(emoji)
         }
-        schedulePersist()
+        _messagesByConversation.value[conversationId]
+            ?.firstOrNull { it.id == messageId }
+            ?.let { updatedMsg -> persistIncrementalSingleMessage(conversationId, updatedMsg, includeConv = false) }
     }
 
     fun recordRecentEmoji(emoji: String) {
@@ -849,7 +954,9 @@ class VelaRepository(
             }
             map + (conversationId to updated)
         }
-        schedulePersist()
+        _messagesByConversation.value[conversationId]
+            ?.firstOrNull { it.id == messageId }
+            ?.let { updatedMsg -> persistIncrementalSingleMessage(conversationId, updatedMsg, includeConv = false) }
         return nowStarred
     }
 
@@ -859,7 +966,14 @@ class VelaRepository(
             val msgs = map[conversationId] ?: return@update map
             map + (conversationId to msgs.map { m -> if (m.id in messageIds) m.copy(isStarred = starred) else m })
         }
-        schedulePersist()
+        val updatedMsgs = _messagesByConversation.value[conversationId]
+            ?.filter { it.id in messageIds }
+            .orEmpty()
+        if (updatedMsgs.isNotEmpty()) {
+            localDb?.let { db ->
+                persistScope.launch { runCatching { db.upsertMessages(conversationId, updatedMsgs) } }
+            }
+        }
     }
 
     fun bulkDeleteMessages(conversationId: String, messageIds: Set<String>) {
@@ -868,13 +982,12 @@ class VelaRepository(
             val msgs = map[conversationId].orEmpty().filterNot { it.id in messageIds }
             map + (conversationId to msgs)
         }
-        rebuildEntityIndex()
-        schedulePersist()
+        removeEntitiesForMessages(messageIds)
+        persistDeleteMessages(messageIds)
     }
 
     fun bulkApplyConversations(conversationIds: Set<String>, action: SwipeAction) {
         conversationIds.forEach { applySwipeAction(it, action) }
-        schedulePersist()
     }
 
     fun starredMessages(): List<Pair<Conversation, Message>> {
@@ -967,8 +1080,8 @@ class VelaRepository(
                 } else it
             }
         }
-        rebuildEntityIndex()
-        schedulePersist()
+        indexMessageIncremental(msg, conv.title)
+        persistIncrementalSingleMessage(conv.id, msg)
         return msg
     }
 
@@ -1024,6 +1137,95 @@ class VelaRepository(
         }
         rebuildEntityIndex()
         schedulePersist()
+    }
+
+    private fun persistIncrementalConversations(
+        conversationIds: Set<String>,
+        includeMessages: Boolean = false
+    ) {
+        val db = localDb ?: return
+        if (conversationIds.isEmpty()) return
+        val convs = _conversations.value.filter { it.id in conversationIds }
+        val msgs = if (includeMessages) {
+            _messagesByConversation.value.filterKeys { it in conversationIds }
+        } else {
+            emptyMap()
+        }
+        persistScope.launch {
+            runCatching { db.upsertConversationsAndMessages(convs, msgs) }
+        }
+    }
+
+    private fun persistIncrementalSingleMessage(
+        conversationId: String,
+        message: Message,
+        includeConv: Boolean = true
+    ) {
+        val db = localDb ?: return
+        val convs = if (includeConv) {
+            listOfNotNull(_conversations.value.firstOrNull { it.id == conversationId })
+        } else {
+            emptyList()
+        }
+        persistScope.launch {
+            runCatching {
+                if (convs.isNotEmpty()) {
+                    db.upsertConversationsAndMessages(convs, mapOf(conversationId to listOf(message)))
+                } else {
+                    db.upsertMessage(conversationId, message)
+                }
+            }
+        }
+    }
+
+    private fun persistDeleteMessages(messageIds: Set<String>) {
+        val db = localDb ?: return
+        if (messageIds.isEmpty()) return
+        persistScope.launch { runCatching { db.deleteMessagesByIds(messageIds) } }
+    }
+
+    private fun persistDeleteConversations(conversationIds: Set<String>) {
+        val db = localDb ?: return
+        if (conversationIds.isEmpty()) return
+        persistScope.launch { runCatching { db.deleteConversationsByIds(conversationIds) } }
+    }
+
+    private fun publishIndexedEntities(list: List<IndexedEntity>) {
+        _indexedEntities.value = list
+        _entitiesByMessageId.value = list.groupBy { it.messageId }
+        _entitiesByConversationId.value = list.groupBy { it.conversationId }
+    }
+
+    private fun indexMessageIncremental(msg: Message, convTitle: String) {
+        val conv = _conversations.value.firstOrNull { it.id == msg.conversationId }
+        val skip = conv != null && (conv.deletedAtMs != null || conv.isVaultLocked || conv.category == InboxCategory.SPAM)
+        val extracted = if (skip) emptyList() else bridge.extractIndexedEntities(msg, convTitle)
+        val current = _indexedEntities.value
+        val filtered = if (current.any { it.messageId == msg.id }) {
+            current.filterNot { it.messageId == msg.id }
+        } else {
+            current
+        }
+        if (extracted.isEmpty() && filtered === current) return
+        publishIndexedEntities(if (extracted.isEmpty()) filtered else filtered + extracted)
+    }
+
+    private fun removeEntitiesForMessages(messageIds: Set<String>) {
+        if (messageIds.isEmpty()) return
+        val current = _indexedEntities.value
+        val next = current.filterNot { it.messageId in messageIds }
+        if (next.size != current.size) {
+            publishIndexedEntities(next)
+        }
+    }
+
+    private fun removeEntitiesForConversations(conversationIds: Set<String>) {
+        if (conversationIds.isEmpty()) return
+        val current = _indexedEntities.value
+        val next = current.filterNot { it.conversationId in conversationIds }
+        if (next.size != current.size) {
+            publishIndexedEntities(next)
+        }
     }
 
     private fun schedulePersist() {
@@ -1096,7 +1298,7 @@ class VelaRepository(
                 collected.addAll(bridge.extractIndexedEntities(msg, conv.title))
             }
         }
-        _indexedEntities.value = collected
+        publishIndexedEntities(collected)
     }
 
     fun searchIndexedBucket(bucket: IndexBucket, query: String): List<IndexedEntity> {
@@ -1150,37 +1352,99 @@ class VelaRepository(
 
     fun indexBucketCounts(): Map<IndexBucket, Int> {
         val ents = _indexedEntities.value
-        val activeChats = _conversations.value.count { it.deletedAtMs == null && !it.isArchived && it.category != InboxCategory.SPAM }
+        val activeConvIds = HashSet<String>()
+        var activeChats = 0
+        for (c in _conversations.value) {
+            if (c.deletedAtMs == null) {
+                activeConvIds.add(c.id)
+                if (!c.isArchived && c.category != InboxCategory.SPAM) {
+                    activeChats++
+                }
+            }
+        }
+        var starredCount = 0
+        for ((convId, msgs) in _messagesByConversation.value) {
+            if (convId !in activeConvIds) continue
+            for (m in msgs) {
+                if (m.isStarred) starredCount++
+            }
+        }
+        var images = 0
+        var videos = 0
+        var files = 0
+        var addresses = 0
+        var links = 0
+        var codes = 0
+        var emails = 0
+        var phones = 0
+        for (e in ents) {
+            when (e.bucket) {
+                IndexBucket.IMAGES -> images++
+                IndexBucket.VIDEOS -> videos++
+                IndexBucket.FILES -> files++
+                IndexBucket.ADDRESSES -> addresses++
+                IndexBucket.LINKS -> links++
+                IndexBucket.CODES -> codes++
+                IndexBucket.EMAILS -> emails++
+                IndexBucket.PHONES -> phones++
+                else -> Unit
+            }
+        }
         return mapOf(
             IndexBucket.CHATS to activeChats,
-            IndexBucket.STARRED to starredMessages().size,
+            IndexBucket.STARRED to starredCount,
             IndexBucket.FOLDERS to _folders.value.size,
-            IndexBucket.IMAGES to ents.count { it.bucket == IndexBucket.IMAGES },
-            IndexBucket.VIDEOS to ents.count { it.bucket == IndexBucket.VIDEOS },
-            IndexBucket.FILES to ents.count { it.bucket == IndexBucket.FILES },
-            IndexBucket.ADDRESSES to ents.count { it.bucket == IndexBucket.ADDRESSES },
-            IndexBucket.LINKS to ents.count { it.bucket == IndexBucket.LINKS },
-            IndexBucket.CODES to ents.count { it.bucket == IndexBucket.CODES },
-            IndexBucket.EMAILS to ents.count { it.bucket == IndexBucket.EMAILS },
-            IndexBucket.PHONES to ents.count { it.bucket == IndexBucket.PHONES },
+            IndexBucket.IMAGES to images,
+            IndexBucket.VIDEOS to videos,
+            IndexBucket.FILES to files,
+            IndexBucket.ADDRESSES to addresses,
+            IndexBucket.LINKS to links,
+            IndexBucket.CODES to codes,
+            IndexBucket.EMAILS to emails,
+            IndexBucket.PHONES to phones,
             IndexBucket.SETTINGS to 0
         )
     }
 
     fun conversationIndexBucketCounts(conversationId: String): Map<IndexBucket, Int> {
-        val ents = _indexedEntities.value.filter { it.conversationId == conversationId }
+        val ents = _entitiesByConversationId.value[conversationId].orEmpty()
         val msgs = _messagesByConversation.value[conversationId].orEmpty()
+        var starredCount = 0
+        for (m in msgs) {
+            if (m.isStarred) starredCount++
+        }
+        var images = 0
+        var videos = 0
+        var files = 0
+        var addresses = 0
+        var links = 0
+        var codes = 0
+        var emails = 0
+        var phones = 0
+        for (e in ents) {
+            when (e.bucket) {
+                IndexBucket.IMAGES -> images++
+                IndexBucket.VIDEOS -> videos++
+                IndexBucket.FILES -> files++
+                IndexBucket.ADDRESSES -> addresses++
+                IndexBucket.LINKS -> links++
+                IndexBucket.CODES -> codes++
+                IndexBucket.EMAILS -> emails++
+                IndexBucket.PHONES -> phones++
+                else -> Unit
+            }
+        }
         return mapOf(
             IndexBucket.CHATS to msgs.size,
-            IndexBucket.STARRED to msgs.count { it.isStarred },
-            IndexBucket.IMAGES to ents.count { it.bucket == IndexBucket.IMAGES },
-            IndexBucket.VIDEOS to ents.count { it.bucket == IndexBucket.VIDEOS },
-            IndexBucket.FILES to ents.count { it.bucket == IndexBucket.FILES },
-            IndexBucket.ADDRESSES to ents.count { it.bucket == IndexBucket.ADDRESSES },
-            IndexBucket.LINKS to ents.count { it.bucket == IndexBucket.LINKS },
-            IndexBucket.CODES to ents.count { it.bucket == IndexBucket.CODES },
-            IndexBucket.EMAILS to ents.count { it.bucket == IndexBucket.EMAILS },
-            IndexBucket.PHONES to ents.count { it.bucket == IndexBucket.PHONES },
+            IndexBucket.STARRED to starredCount,
+            IndexBucket.IMAGES to images,
+            IndexBucket.VIDEOS to videos,
+            IndexBucket.FILES to files,
+            IndexBucket.ADDRESSES to addresses,
+            IndexBucket.LINKS to links,
+            IndexBucket.CODES to codes,
+            IndexBucket.EMAILS to emails,
+            IndexBucket.PHONES to phones,
             IndexBucket.SETTINGS to 0
         )
     }
@@ -1218,12 +1482,12 @@ class VelaRepository(
                     )
                 }
         }
-        val scoped = _indexedEntities.value.filter { it.conversationId == conversationId }
+        val scoped = _entitiesByConversationId.value[conversationId].orEmpty()
         return bridge.rankIndexedEntities(scoped, bucket, query)
     }
 
     fun indexedEntitiesForMessage(messageId: String): List<IndexedEntity> =
-        _indexedEntities.value.filter { it.messageId == messageId }
+        _entitiesByMessageId.value[messageId].orEmpty()
 
     fun folderPreviewConversations(folderId: String, limit: Int = 3): List<Conversation> =
         _conversations.value
@@ -1236,7 +1500,8 @@ class VelaRepository(
             val updated = map[conversationId]?.filterNot { it.id == messageId }.orEmpty()
             map + (conversationId to updated)
         }
-        rebuildEntityIndex()
+        removeEntitiesForMessages(setOf(messageId))
+        persistDeleteMessages(setOf(messageId))
     }
 
     // ------------------------------------------------------------------------
@@ -1269,16 +1534,28 @@ class VelaRepository(
 
     fun addSpamRule(rule: SpamRule) {
         _spamRules.update { listOf(rule) + it }
+        localDb?.let { db ->
+            val snapshot = _spamRules.value
+            persistScope.launch { runCatching { db.saveSpamRules(snapshot) } }
+        }
     }
 
     fun toggleSpamRule(ruleId: String) {
         _spamRules.update { list ->
             list.map { if (it.id == ruleId) it.copy(enabled = !it.enabled) else it }
         }
+        localDb?.let { db ->
+            val snapshot = _spamRules.value
+            persistScope.launch { runCatching { db.saveSpamRules(snapshot) } }
+        }
     }
 
     fun deleteSpamRule(ruleId: String) {
         _spamRules.update { list -> list.filter { it.id != ruleId } }
+        localDb?.let { db ->
+            val snapshot = _spamRules.value
+            persistScope.launch { runCatching { db.saveSpamRules(snapshot) } }
+        }
     }
 
     fun toggleSpamPresetPack(pack: SpamPresetPack, enabled: Boolean) {
@@ -1337,15 +1614,29 @@ class VelaRepository(
 
     fun addWhitelistEntry(address: String) {
         val norm = normalizeAddress(address)
-        if (norm.isNotEmpty()) _whitelist.update { it + norm }
+        if (norm.isNotEmpty()) {
+            _whitelist.update { it + norm }
+            localDb?.let { db ->
+                val snapshot = _whitelist.value
+                persistScope.launch { runCatching { db.saveWhitelist(snapshot) } }
+            }
+        }
     }
 
     fun removeWhitelistEntry(address: String) {
         _whitelist.update { it - address }
+        localDb?.let { db ->
+            val snapshot = _whitelist.value
+            persistScope.launch { runCatching { db.saveWhitelist(snapshot) } }
+        }
     }
 
     fun scheduleMessage(scheduled: ScheduledMessage) {
         _scheduledMessages.update { listOf(scheduled) + it }
+        localDb?.let { db ->
+            val snapshot = _scheduledMessages.value
+            persistScope.launch { runCatching { db.saveScheduledMessages(snapshot) } }
+        }
     }
 
     fun getDueScheduledMessages(nowMs: Long = System.currentTimeMillis()): List<ScheduledMessage> {
@@ -1366,6 +1657,10 @@ class VelaRepository(
                     }
                 }
             }
+        }
+        localDb?.let { db ->
+            val snapshot = _scheduledMessages.value
+            persistScope.launch { runCatching { db.saveScheduledMessages(snapshot) } }
         }
     }
 
@@ -1458,16 +1753,20 @@ class VelaRepository(
         private val URL_REGEX = Regex("https?://\\S+|www\\.\\S+", RegexOption.IGNORE_CASE)
 
         fun create(context: Context): VelaRepository {
-            val prefs = context.getSharedPreferences("vela_settings", Context.MODE_PRIVATE)
+            val appCtx = context.applicationContext
+            val prefs = appCtx.getSharedPreferences("vela_settings", Context.MODE_PRIVATE)
             val adapter = RustEngineAdapter()
-            val dbPath = java.io.File(context.filesDir, "vela_rust_engine.db").absolutePath
-            adapter.attachRustEngine(dbPath)
-            val localDb = VelaLocalDatabase(context.applicationContext)
+            val dbPath = java.io.File(appCtx.filesDir, "vela_rust_engine.db").absolutePath
+            val localDb = VelaLocalDatabase(appCtx)
             return VelaRepository(
                 bridge = adapter,
                 prefs = prefs,
                 seedSampleData = BuildConfig.DEBUG,
-                localDb = localDb
+                localDb = localDb,
+                asyncInit = true,
+                backgroundBootstrap = {
+                    adapter.attachRustEngine(dbPath)
+                }
             )
         }
     }

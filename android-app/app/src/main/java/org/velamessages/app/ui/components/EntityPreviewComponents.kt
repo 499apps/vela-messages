@@ -14,6 +14,7 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
+import android.util.LruCache
 import android.view.Surface as AndroidSurface
 import android.view.TextureView
 import android.widget.ImageView
@@ -434,12 +435,48 @@ fun formatDurationMs(durationMs: Long?): String {
     return String.format(Locale.US, "%d:%02d", mins, secs)
 }
 
+private class CachedMediaBitmap(val bitmap: ImageBitmap, val sizeKb: Int)
+
+/**
+ * Shared bounded LRU cache for decoded local images, video thumbnails, and PDF page-0 renders.
+ * Sized dynamically to 1/8 of JVM maxMemory (clamped to 8 MB .. 32 MB).
+ */
+object MediaThumbnailCache {
+    private val maxCacheKb: Int = (Runtime.getRuntime().maxMemory() / 1024L / 8L)
+        .toInt()
+        .coerceIn(8 * 1024, 32 * 1024)
+
+    private val cache = object : LruCache<String, CachedMediaBitmap>(maxCacheKb) {
+        override fun sizeOf(key: String, value: CachedMediaBitmap): Int = value.sizeKb.coerceAtLeast(1)
+    }
+
+    fun get(key: String): ImageBitmap? = cache.get(key)?.bitmap
+
+    fun put(key: String, bitmap: ImageBitmap, byteCount: Int) {
+        val kb = (byteCount / 1024).coerceAtLeast(1)
+        if (kb > maxCacheKb / 4) return
+        cache.put(key, CachedMediaBitmap(bitmap, kb))
+    }
+
+    fun sizeKb(): Int = cache.size()
+
+    fun clear() {
+        cache.evictAll()
+    }
+}
+
 @Composable
 fun rememberLocalVideoThumbnail(uriString: String?, maxDimensionPx: Int = 720): ImageBitmap? {
     val context = LocalContext.current
-    val bitmap by produceState<ImageBitmap?>(initialValue = null, uriString, maxDimensionPx) {
-        if (!isRealLocalUri(uriString)) {
+    val cacheKey = if (isRealLocalUri(uriString)) "vid|$uriString|$maxDimensionPx" else null
+    val initial = remember(cacheKey) { cacheKey?.let { MediaThumbnailCache.get(it) } }
+    val bitmap by produceState<ImageBitmap?>(initialValue = initial, uriString, maxDimensionPx) {
+        if (!isRealLocalUri(uriString) || cacheKey == null) {
             value = null
+            return@produceState
+        }
+        MediaThumbnailCache.get(cacheKey)?.let {
+            value = it
             return@produceState
         }
         value = withContext(Dispatchers.IO) {
@@ -456,11 +493,15 @@ fun rememberLocalVideoThumbnail(uriString: String?, maxDimensionPx: Int = 720): 
                         (frame.width * ratio).toInt().coerceAtLeast(1),
                         (frame.height * ratio).toInt().coerceAtLeast(1),
                         true
-                    )
+                    ).also {
+                        if (it !== frame) frame.recycle()
+                    }
                 } else {
                     frame
                 }
-                scaled.asImageBitmap()
+                val img = scaled.asImageBitmap()
+                MediaThumbnailCache.put(cacheKey, img, scaled.byteCount)
+                img
             } catch (_: Throwable) {
                 null
             } finally {
@@ -478,9 +519,15 @@ fun rememberLocalVideoThumbnail(uriString: String?, maxDimensionPx: Int = 720): 
 @Composable
 fun rememberLocalImageBitmap(uriString: String?, maxDimensionPx: Int = 720): ImageBitmap? {
     val context = LocalContext.current
-    val bitmap by produceState<ImageBitmap?>(initialValue = null, uriString, maxDimensionPx) {
-        if (!isRealLocalUri(uriString)) {
+    val cacheKey = if (isRealLocalUri(uriString)) "img|$uriString|$maxDimensionPx" else null
+    val initial = remember(cacheKey) { cacheKey?.let { MediaThumbnailCache.get(it) } }
+    val bitmap by produceState<ImageBitmap?>(initialValue = initial, uriString, maxDimensionPx) {
+        if (!isRealLocalUri(uriString) || cacheKey == null) {
             value = null
+            return@produceState
+        }
+        MediaThumbnailCache.get(cacheKey)?.let {
+            value = it
             return@produceState
         }
         value = withContext(Dispatchers.IO) {
@@ -501,8 +548,10 @@ fun rememberLocalImageBitmap(uriString: String?, maxDimensionPx: Int = 720): Ima
                 val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
                 val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
                     BitmapFactory.decodeStream(stream, null, decodeOpts)
-                }
-                decoded?.asImageBitmap()
+                } ?: return@runCatching null
+                val img = decoded.asImageBitmap()
+                MediaThumbnailCache.put(cacheKey, img, decoded.byteCount)
+                img
             }.getOrNull()
         }
     }
@@ -512,9 +561,15 @@ fun rememberLocalImageBitmap(uriString: String?, maxDimensionPx: Int = 720): Ima
 @Composable
 fun rememberLocalPdfThumbnail(uriString: String?, maxWidthPx: Int = 640): ImageBitmap? {
     val context = LocalContext.current
-    val bitmap by produceState<ImageBitmap?>(initialValue = null, uriString, maxWidthPx) {
-        if (!isRealLocalUri(uriString)) {
+    val cacheKey = if (isRealLocalUri(uriString)) "pdf|$uriString|$maxWidthPx" else null
+    val initial = remember(cacheKey) { cacheKey?.let { MediaThumbnailCache.get(it) } }
+    val bitmap by produceState<ImageBitmap?>(initialValue = initial, uriString, maxWidthPx) {
+        if (!isRealLocalUri(uriString) || cacheKey == null) {
             value = null
+            return@produceState
+        }
+        MediaThumbnailCache.get(cacheKey)?.let {
+            value = it
             return@produceState
         }
         value = withContext(Dispatchers.IO) {
@@ -530,7 +585,9 @@ fun rememberLocalPdfThumbnail(uriString: String?, maxWidthPx: Int = 640): ImageB
                             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                             AndroidCanvas(bmp).drawColor(AndroidColor.WHITE)
                             page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            bmp.asImageBitmap()
+                            val img = bmp.asImageBitmap()
+                            MediaThumbnailCache.put(cacheKey, img, bmp.byteCount)
+                            img
                         }
                     }
                 }

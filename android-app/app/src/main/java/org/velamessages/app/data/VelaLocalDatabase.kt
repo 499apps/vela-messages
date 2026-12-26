@@ -343,10 +343,178 @@ class VelaLocalDatabase(
     /** Inserts or updates a single conversation row without triggering FK DELETE CASCADE. */
     fun upsertConversation(conv: Conversation) {
         val db = writableDatabase
+        upsertConversationInternal(db, conv)
+    }
+
+    private fun upsertConversationInternal(db: SQLiteDatabase, conv: Conversation) {
         val values = conversationToContentValues(conv)
         val updated = db.update(TABLE_CONVERSATIONS, values, "id = ?", arrayOf(conv.id))
         if (updated == 0) {
             db.insert(TABLE_CONVERSATIONS, null, values)
+        }
+    }
+
+    /** Inserts or updates a single message row. */
+    fun upsertMessage(conversationId: String, message: Message) {
+        upsertMessages(conversationId, listOf(message))
+    }
+
+    /** Deletes specific messages by ID inside a single transaction. */
+    fun deleteMessagesByIds(messageIds: Collection<String>) {
+        if (messageIds.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.compileStatement("DELETE FROM $TABLE_MESSAGES WHERE id = ?").use { stmt ->
+                for (id in messageIds) {
+                    stmt.clearBindings()
+                    stmt.bindString(1, id)
+                    stmt.executeUpdateDelete()
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Deletes specific conversations (and cascaded messages) by ID inside a single transaction. */
+    fun deleteConversationsByIds(conversationIds: Collection<String>) {
+        if (conversationIds.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.compileStatement("DELETE FROM $TABLE_CONVERSATIONS WHERE id = ?").use { stmt ->
+                for (id in conversationIds) {
+                    stmt.clearBindings()
+                    stmt.bindString(1, id)
+                    stmt.executeUpdateDelete()
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /**
+     * Incrementally upserts only touched conversations and messages in a single transaction.
+     * Conversations use UPDATE -> INSERT to avoid SQLite FK ON DELETE CASCADE wiping child messages.
+     */
+    fun upsertConversationsAndMessages(
+        conversations: List<Conversation>,
+        messagesByConversation: Map<String, List<Message>> = emptyMap()
+    ) {
+        if (conversations.isEmpty() && messagesByConversation.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (conv in conversations) {
+                upsertConversationInternal(db, conv)
+            }
+            if (messagesByConversation.isNotEmpty()) {
+                db.compileStatement(INSERT_MESSAGE_SQL).use { stmt ->
+                    for ((convId, msgs) in messagesByConversation) {
+                        for (msg in msgs) {
+                            bindMessage(stmt, convId, msg)
+                            stmt.executeInsert()
+                        }
+                    }
+                }
+            }
+            putMeta(db, META_LAST_SAVED_AT_MS, System.currentTimeMillis().toString())
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Replaces custom folders atomically without touching conversations/messages. */
+    fun saveFolders(folders: List<CustomFolder>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete(TABLE_FOLDERS, null, null)
+            for (folder in folders) {
+                db.insertWithOnConflict(
+                    TABLE_FOLDERS,
+                    null,
+                    folderToContentValues(folder),
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Upserts a single thread customization row. */
+    fun saveCustomization(customization: ThreadCustomization) {
+        writableDatabase.insertWithOnConflict(
+            TABLE_CUSTOMIZATIONS,
+            null,
+            customizationToContentValues(customization.conversationId, customization),
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    /** Replaces spam rules atomically without touching conversations/messages. */
+    fun saveSpamRules(rules: List<SpamRule>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete(TABLE_SPAM_RULES, null, null)
+            for (rule in rules) {
+                db.insertWithOnConflict(
+                    TABLE_SPAM_RULES,
+                    null,
+                    spamRuleToContentValues(rule),
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Replaces whitelist entries atomically without touching conversations/messages. */
+    fun saveWhitelist(whitelist: Set<String>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete(TABLE_WHITELIST, null, null)
+            db.compileStatement("INSERT OR REPLACE INTO $TABLE_WHITELIST (address) VALUES (?)").use { stmt ->
+                for (address in whitelist) {
+                    stmt.clearBindings()
+                    stmt.bindString(1, address)
+                    stmt.executeInsert()
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Replaces scheduled messages atomically without touching conversations/messages. */
+    fun saveScheduledMessages(scheduled: List<ScheduledMessage>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete(TABLE_SCHEDULED_MESSAGES, null, null)
+            for (item in scheduled) {
+                db.insertWithOnConflict(
+                    TABLE_SCHEDULED_MESSAGES,
+                    null,
+                    scheduledMessageToContentValues(item),
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
     }
 

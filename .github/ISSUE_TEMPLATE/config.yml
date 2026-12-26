@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Vela Messages Website & Privacy Policy
+    url: https://499apps.com/vela/
+    about: Documentation, beta testing info, and zero-telemetry privacy guarantee.
+  - name: Email the Developer (Private Feedback)
+    url: mailto:499.applications@gmail.com
+    about: Prefer email over a public GitHub issue? Reach out directly.

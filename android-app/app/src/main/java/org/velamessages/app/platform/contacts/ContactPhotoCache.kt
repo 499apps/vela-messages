@@ -21,7 +21,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.velamessages.app.data.DeviceContact
 import org.velamessages.app.data.canonicalPhoneMatchKey
-import java.util.Collections
 
 /**
  * Thread-safe contact avatar cache and device contact autocomplete query helper.
@@ -29,8 +28,9 @@ import java.util.Collections
 object ContactPhotoCache {
 
     private const val MAX_CACHE_ENTRIES = 64
+    private const val MAX_MISS_ENTRIES = 512
     private val cache = LruCache<String, ImageBitmap>(MAX_CACHE_ENTRIES)
-    private val missCache: MutableSet<String> = Collections.synchronizedSet(HashSet())
+    private val missCache = LruCache<String, Boolean>(MAX_MISS_ENTRIES)
 
     fun getCached(phoneNumber: String?): ImageBitmap? {
         val key = cacheKey(phoneNumber) ?: return null
@@ -39,13 +39,13 @@ object ContactPhotoCache {
 
     fun clear() {
         cache.evictAll()
-        missCache.clear()
+        missCache.evictAll()
     }
 
     internal fun loadPhotoSync(context: Context, phoneNumber: String): ImageBitmap? {
         val key = cacheKey(phoneNumber) ?: return null
         cache.get(key)?.let { return it }
-        if (missCache.contains(key)) return null
+        if (missCache.get(key) == true) return null
 
         val hasPermission = ContextCompat.checkSelfPermission(
             context,
@@ -76,7 +76,7 @@ object ContactPhotoCache {
         if (bitmap != null) {
             cache.put(key, bitmap)
         } else {
-            missCache.add(key)
+            missCache.put(key, true)
         }
         return bitmap
     }

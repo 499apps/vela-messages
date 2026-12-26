@@ -1,5 +1,7 @@
 package org.velamessages.app.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
@@ -59,6 +61,7 @@ import org.velamessages.app.data.SwipeAction
 import org.velamessages.app.data.ThemeMode
 import org.velamessages.app.data.VelaRepository
 import org.velamessages.app.platform.telephony.TelephonySyncWorker
+import org.velamessages.app.ui.components.FeedbackFormDialog
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -74,6 +77,7 @@ fun SettingsScreen(
     val settings by repository.settings.collectAsState()
     val syncProgress by repository.syncProgress.collectAsState()
     var vaultPass by remember { mutableStateOf("") }
+    var showFeedbackDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -385,6 +389,14 @@ fun SettingsScreen(
                         ) {
                             Text("Help & Feature Guide", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
+                        OutlinedButton(
+                            onClick = { showFeedbackDialog = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_open_feedback_button")
+                        ) {
+                            Text("Request a Feature / Feedback", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }
@@ -418,6 +430,28 @@ fun SettingsScreen(
 
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    if (showFeedbackDialog) {
+        FeedbackFormDialog(
+            onDismiss = { showFeedbackDialog = false },
+            onOpenUrl = { url ->
+                showFeedbackDialog = false
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                }.onFailure {
+                    Toast.makeText(context, "No browser app found to open GitHub", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onSendEmail = { mailtoUri ->
+                showFeedbackDialog = false
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse(mailtoUri)))
+                }.onFailure {
+                    Toast.makeText(context, "No email app found on this device", Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
     }
 }
 

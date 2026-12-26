@@ -4,6 +4,11 @@ import android.Manifest
 import android.app.Application
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import org.velamessages.app.data.VelaRepository
 import org.velamessages.app.platform.background.CloudBackupWorker
 import org.velamessages.app.platform.background.OtpAutoDeleteWorker
@@ -35,7 +40,6 @@ class VelaApplication : Application() {
         val activeSims = SimHelper.getActiveSims(this)
         if (activeSims.isNotEmpty()) {
             repository.updateSims(activeSims)
-            repository.bridge.syncSims(activeSims)
         }
         val rcsState = AndroidSipDelegateBridge.probe(
             context = this,
@@ -43,10 +47,17 @@ class VelaApplication : Application() {
             mlsEnabled = repository.settings.value.rcsMlsE2eeEnabled
         )
         repository.updateRcsBridgeState(rcsState)
-        repository.bridge.syncRcsBridgeStatus(
-            available = rcsState.isSipDelegateRegistered,
-            reason = rcsState.detailReason
-        )
+        // Push SIMs & RCS status into Rust once async bootstrap completes (never blocks cold start)
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            repository.isHydrating.first { !it }
+            if (activeSims.isNotEmpty()) {
+                repository.bridge.syncSims(activeSims)
+            }
+            repository.bridge.syncRcsBridgeStatus(
+                available = rcsState.isSipDelegateRegistered,
+                reason = rcsState.detailReason
+            )
+        }
 
         // Wire real decoded MMS payloads directly into repository (photos, videos, animated GIFs, group MMS)
         MmsDownloadedReceiver.onMmsDecoded = { ctx, decoded, attachments, subId, simSlot ->

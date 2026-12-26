@@ -1,0 +1,31 @@
+name: Bug Report
+description: Report a crash, rendering glitch, or unexpected messaging behavior.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please **do not** paste private SMS contents, OTP codes, or real phone numbers. Use redacted placeholders instead.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Tap ...
+        3. See error
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior
+      placeholder: What should have happened, and what happened instead?
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: App version, Android version & phone model (Optional)
+      placeholder: e.g., v1.2.2 (Build 16), Android 15, OnePlus 12

@@ -103,6 +103,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
 import androidx.compose.material3.AlertDialog
@@ -125,6 +127,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -312,23 +315,57 @@ fun ThreadScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val conversations by repository.conversations.collectAsState()
-    val messagesMap by repository.messagesByConversation.collectAsState()
+    val conversationFlow = remember(repository, conversationId) {
+        repository.conversations
+            .map { list -> list.firstOrNull { it.id == conversationId } }
+            .distinctUntilChanged()
+    }
+    val allMessagesFlow = remember(repository, conversationId) {
+        repository.messagesByConversation
+            .map { map -> map[conversationId].orEmpty() }
+            .distinctUntilChanged()
+    }
+    val customizationFlow = remember(repository, conversationId) {
+        repository.customizations
+            .map { map -> map[conversationId] ?: ThreadCustomization(conversationId) }
+            .distinctUntilChanged()
+    }
+    val threadEntitiesFlow = remember(repository, conversationId) {
+        repository.entitiesByConversationId
+            .map { map -> map[conversationId].orEmpty() }
+            .distinctUntilChanged()
+    }
+
+    val conversationState by conversationFlow.collectAsState(
+        initial = repository.conversations.value.firstOrNull { it.id == conversationId }
+    )
+    val conversation = conversationState
+    val allMessages by allMessagesFlow.collectAsState(
+        initial = repository.messagesByConversation.value[conversationId].orEmpty()
+    )
     val sims by repository.sims.collectAsState()
     val folders by repository.folders.collectAsState()
     val settings by repository.settings.collectAsState()
     val pendingUndo by undoSendController.pending.collectAsState()
-    val customizations by repository.customizations.collectAsState()
-    val indexedEntities by repository.indexedEntities.collectAsState()
+    val customizationState by customizationFlow.collectAsState(
+        initial = repository.customizations.value[conversationId] ?: ThreadCustomization(conversationId)
+    )
+    val customization = customizationState
+    val entitiesByMessageId by repository.entitiesByMessageId.collectAsState()
+    val threadEntities by threadEntitiesFlow.collectAsState(
+        initial = repository.entitiesByConversationId.value[conversationId].orEmpty()
+    )
     val recentEmojis by repository.recentEmojis.collectAsState()
 
-    val conversation = conversations.firstOrNull { it.id == conversationId }
-    val allMessages = messagesMap[conversationId].orEmpty()
-    val customization = customizations[conversationId] ?: ThreadCustomization(conversationId)
-
     val draftState = rememberTextFieldState(initialText = conversation?.draftText.orEmpty())
-    LaunchedEffect(draftState.text.toString()) {
+    LaunchedEffect(conversationId, draftState.text.toString()) {
+        delay(350L)
         repository.updateDraft(conversationId, draftState.text.toString())
+    }
+    DisposableEffect(conversationId) {
+        onDispose {
+            repository.updateDraft(conversationId, draftState.text.toString())
+        }
     }
     var selectedSim by remember(sims, customization.defaultSimSubscriptionId) {
         mutableStateOf(
@@ -385,10 +422,10 @@ fun ThreadScreen(
         onDispose { voiceRecorder.cancel() }
     }
 
-    val threadBucketCounts = remember(conversationId, indexedEntities, allMessages) {
+    val threadBucketCounts = remember(conversationId, threadEntities, allMessages) {
         repository.conversationIndexBucketCounts(conversationId)
     }
-    val threadBucketResults = remember(conversationId, activeThreadBucket, threadBucketQuery, indexedEntities) {
+    val threadBucketResults = remember(conversationId, activeThreadBucket, threadBucketQuery, threadEntities) {
         repository.searchConversationIndexedBucket(conversationId, activeThreadBucket, threadBucketQuery)
     }
 
@@ -1606,9 +1643,9 @@ fun ThreadScreen(
                 }
                 val textColor = if (isOut) Color.White else MaterialTheme.colorScheme.onSurface
 
-                val bubbleEntities = remember(msg.id, indexedEntities) {
-                    val raw = indexedEntities.filter {
-                        it.messageId == msg.id && it.bucket in setOf(
+                val bubbleEntities = remember(msg.id, entitiesByMessageId) {
+                    val raw = entitiesByMessageId[msg.id].orEmpty().filter {
+                        it.bucket in setOf(
                             IndexBucket.CODES,
                             IndexBucket.ADDRESSES,
                             IndexBucket.LINKS,
@@ -2174,7 +2211,7 @@ fun ThreadScreen(
     forwardTargetMessage?.let { srcMsg ->
         ForwardOrSharePickerDialog(
             title = "Forward Message",
-            conversations = conversations.filter { it.deletedAtMs == null },
+            conversations = repository.conversations.value.filter { it.deletedAtMs == null },
             onSelectConversation = { dest ->
                 repository.forwardMessage(srcMsg, dest.id, selectedSim)
                 forwardTargetMessage = null
