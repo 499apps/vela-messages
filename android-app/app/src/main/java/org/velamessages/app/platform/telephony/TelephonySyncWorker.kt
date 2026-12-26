@@ -231,9 +231,9 @@ class TelephonySyncWorker(
         }
 
         // --------------------------------------------------------------------
-        // Pass 3: Chunked batch import (single index rebuild per chunk)
+        // Pass 3: Chunked batch import newest-first (single index rebuild per chunk)
         // --------------------------------------------------------------------
-        collected.sortBy { it.receivedAtMs }
+        collected.sortByDescending { it.receivedAtMs }
         var totalImported = 0
         var totalSkipped = 0
         collected.chunked(BATCH_SIZE).forEachIndexed { idx, chunk ->

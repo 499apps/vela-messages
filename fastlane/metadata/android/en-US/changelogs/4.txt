@@ -1,0 +1,4 @@
+Vela Messages v1.0.3
+- Inbox and conversation threads now load in reverse chronological order with the newest messages on top
+- Automatically scrolls to the top on load, sync completion, filter switch, and new messages
+- Added an animated Up-Arrow scroll-to-top button in both the Inbox and Thread views

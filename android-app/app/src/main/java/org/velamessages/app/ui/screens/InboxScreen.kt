@@ -5,6 +5,11 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -22,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,6 +38,7 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.MoreVert
@@ -52,6 +59,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
@@ -60,11 +68,15 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -118,6 +130,10 @@ fun InboxScreen(
     val sims by repository.sims.collectAsState()
     val settings by repository.settings.collectAsState()
     val indexedEntities by repository.indexedEntities.collectAsState()
+    val syncProgress by repository.syncProgress.collectAsState()
+    val inboxListState = rememberLazyListState()
+    val bucketListState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
 
     var selectedCategory by remember { mutableStateOf<InboxCategory?>(null) }
     var selectedFolderId by remember { mutableStateOf<String?>(null) }
@@ -193,6 +209,26 @@ fun InboxScreen(
 
     val filteredConversations = remember(allConversations, selectedCategory, selectedFolderId) {
         repository.filterConversations(selectedCategory, selectedFolderId)
+    }
+
+    val topConversationId = filteredConversations.firstOrNull()?.id
+    LaunchedEffect(selectedCategory, selectedFolderId) {
+        inboxListState.scrollToItem(0)
+    }
+    LaunchedEffect(topConversationId, syncProgress.isRunning) {
+        if (!syncProgress.isRunning && topConversationId != null && inboxListState.firstVisibleItemIndex <= 2) {
+            inboxListState.scrollToItem(0)
+        }
+    }
+
+    val showScrollToTop by remember(activeBucket) {
+        derivedStateOf {
+            if (activeBucket == IndexBucket.CHATS) {
+                inboxListState.firstVisibleItemIndex > 0
+            } else {
+                bucketListState.firstVisibleItemIndex > 0
+            }
+        }
     }
 
     val searchHits = remember(searchText, filterMedia, filterLinks, filterSimSlot, allConversations) {
@@ -296,6 +332,28 @@ fun InboxScreen(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                AnimatedVisibility(
+                    visible = !rotaryOpen && !searchExpanded && showScrollToTop,
+                    enter = fadeIn() + scaleIn(),
+                    exit = fadeOut() + scaleOut()
+                ) {
+                    SmallFloatingActionButton(
+                        onClick = {
+                            scope.launch {
+                                if (activeBucket == IndexBucket.CHATS) {
+                                    inboxListState.animateScrollToItem(0)
+                                } else {
+                                    bucketListState.animateScrollToItem(0)
+                                }
+                            }
+                        }
+                    ) {
+                        Icon(
+                            Icons.Default.KeyboardArrowUp,
+                            contentDescription = "Scroll to top"
+                        )
+                    }
+                }
                 if (!rotaryOpen) {
                     SmallRotaryFab(
                         activeBucket = activeBucket,
@@ -477,6 +535,7 @@ fun InboxScreen(
                     )
 
                     LazyColumn(
+                        state = bucketListState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 180.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -556,6 +615,7 @@ fun InboxScreen(
                 val regular = filteredConversations.filter { !it.isPinned }
 
                 LazyColumn(
+                    state = inboxListState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 88.dp)
                 ) {
