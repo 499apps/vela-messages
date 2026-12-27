@@ -474,7 +474,8 @@ data class AppSettings(
     val cloudBackupSchedule: CloudBackupSchedule = CloudBackupSchedule.OFF,
     val cloudBackupRetentionCount: Int = 5,
     val initialHistoryImportCompleted: Boolean = false,
-    val initialImportPromptDismissed: Boolean = false
+    val initialImportPromptDismissed: Boolean = false,
+    val blockScreenshots: Boolean = false
 )
 
 enum class CloudBackupProvider(

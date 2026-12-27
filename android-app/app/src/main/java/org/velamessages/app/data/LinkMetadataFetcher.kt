@@ -25,6 +25,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.URI
 import java.net.URL
 import java.nio.charset.Charset
@@ -138,13 +141,60 @@ object LinkMetadataFetcher {
     private const val CONNECT_TIMEOUT_MS = 4_000
     private const val READ_TIMEOUT_MS = 4_000
     private const val MAX_HTML_BYTES = 64 * 1024
+    private const val MAX_REDIRECT_HOPS = 3
 
     private val cacheLock = Any()
     private val cache = LruCache<String, RichLinkPreview>(64)
 
+    /** Returns true if [addr] is private, loopback, link-local, multicast, CGNAT, or IPv6 ULA (SSRF blocked). */
+    fun isBlockedAddress(addr: InetAddress): Boolean {
+        if (addr.isAnyLocalAddress ||
+            addr.isLoopbackAddress ||
+            addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress ||
+            addr.isMulticastAddress
+        ) {
+            return true
+        }
+        val raw = addr.address
+        if (addr is Inet4Address && raw.size == 4) {
+            val b0 = raw[0].toInt() and 0xFF
+            val b1 = raw[1].toInt() and 0xFF
+            // Block 0.0.0.0/8, 100.64.0.0/10 (CGNAT), 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16
+            if (b0 == 0 || b0 == 10 || b0 == 127) return true
+            if (b0 == 100 && b1 in 64..127) return true
+            if (b0 == 169 && b1 == 254) return true
+            if (b0 == 172 && b1 in 16..31) return true
+            if (b0 == 192 && b1 == 168) return true
+            if (b0 >= 224) return true
+        } else if (addr is Inet6Address && raw.size == 16) {
+            val b0 = raw[0].toInt() and 0xFF
+            // Block IPv6 Unique Local Address fc00::/7
+            if ((b0 and 0xFE) == 0xFC) return true
+        }
+        return false
+    }
+
+    /**
+     * Validates that [url] is an HTTPS URL whose DNS-resolved addresses are all public routable IPs.
+     * Injectable [resolver] enables deterministic JVM unit testing.
+     */
+    fun isSafePublicHttpsUrl(
+        url: String,
+        resolver: (String) -> Array<InetAddress> = { InetAddress.getAllByName(it) }
+    ): Boolean {
+        val clean = url.trim()
+        if (!isHttpsUrl(clean)) return false
+        val host = runCatching { URI(clean).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: return false
+        val addresses = runCatching { resolver(host) }.getOrNull() ?: return false
+        if (addresses.isEmpty()) return false
+        return addresses.none { isBlockedAddress(it) }
+    }
+
     /**
      * Fetches OpenGraph metadata for an HTTPS [url] when [enabled] is `true`.
-     * Strict privacy guarantees: HTTPS-only, zero cookies, 4s timeout, max 64 KB download.
+     * Strict privacy & SSRF guarantees: HTTPS-only, public-IP DNS check on every redirect hop,
+     * manual redirect limit (max 3), zero cookies, 4s timeout, max 64 KB download.
      */
     suspend fun fetchIfEnabled(url: String, enabled: Boolean): RichLinkPreview? {
         if (!enabled) return null
@@ -156,57 +206,71 @@ object LinkMetadataFetcher {
         }
 
         return withContext(Dispatchers.IO) {
+            var currentUrl = cleanUrl
             var connection: HttpURLConnection? = null
             try {
-                connection = (URL(cleanUrl).openConnection() as? HttpURLConnection) ?: return@withContext null
-                connection.instanceFollowRedirects = true
-                connection.connectTimeout = CONNECT_TIMEOUT_MS
-                connection.readTimeout = READ_TIMEOUT_MS
-                connection.useCaches = false
-                connection.setRequestProperty("Accept", "text/html,application/xhtml+xml")
-                connection.setRequestProperty("Accept-Encoding", "identity")
-                connection.setRequestProperty("User-Agent", "VelaMessages/1.2 LinkPreview")
-                connection.connect()
+                for (hop in 0..MAX_REDIRECT_HOPS) {
+                    if (!isSafePublicHttpsUrl(currentUrl)) return@withContext null
 
-                val finalUrl = connection.url?.toString().orEmpty()
-                if (!isHttpsUrl(finalUrl)) return@withContext null
+                    connection?.disconnect()
+                    connection = (URL(currentUrl).openConnection() as? HttpURLConnection) ?: return@withContext null
+                    connection.instanceFollowRedirects = false
+                    connection.connectTimeout = CONNECT_TIMEOUT_MS
+                    connection.readTimeout = READ_TIMEOUT_MS
+                    connection.useCaches = false
+                    connection.setRequestProperty("Accept", "text/html,application/xhtml+xml")
+                    connection.setRequestProperty("Accept-Encoding", "identity")
+                    connection.setRequestProperty("User-Agent", "VelaMessages/1.2 LinkPreview")
+                    connection.connect()
 
-                val status = connection.responseCode
-                if (status !in 200..299) return@withContext null
-
-                val contentType = connection.contentType.orEmpty()
-                if (contentType.isNotEmpty() &&
-                    !contentType.contains("text/html", ignoreCase = true) &&
-                    !contentType.contains("application/xhtml+xml", ignoreCase = true)
-                ) {
-                    return@withContext null
-                }
-
-                val charsetName = CHARSET_REGEX.find(contentType)?.groupValues?.getOrNull(1)
-                val charset = runCatching {
-                    if (charsetName != null) Charset.forName(charsetName) else Charsets.UTF_8
-                }.getOrDefault(Charsets.UTF_8)
-
-                val bodyBytes = ByteArrayOutputStream(8192)
-                connection.inputStream.use { input ->
-                    val buffer = ByteArray(4096)
-                    var remaining = MAX_HTML_BYTES
-                    while (remaining > 0) {
-                        val read = input.read(buffer, 0, minOf(buffer.size, remaining))
-                        if (read <= 0) break
-                        bodyBytes.write(buffer, 0, read)
-                        remaining -= read
+                    val status = connection.responseCode
+                    if (status in 300..399) {
+                        val location = connection.getHeaderField("Location")?.trim().orEmpty()
+                        if (location.isEmpty() || hop == MAX_REDIRECT_HOPS) return@withContext null
+                        val nextUrl = runCatching { URI(currentUrl).resolve(location).toString() }.getOrNull()
+                            ?: return@withContext null
+                        if (!isHttpsUrl(nextUrl)) return@withContext null
+                        currentUrl = nextUrl
+                        continue
                     }
-                }
 
-                val html = bodyBytes.toString(charset.name())
-                val preview = parseOpenGraphMeta(cleanUrl, html)
-                if (preview != null) {
-                    synchronized(cacheLock) {
-                        cache.put(cleanUrl, preview)
+                    if (status !in 200..299) return@withContext null
+
+                    val contentType = connection.contentType.orEmpty()
+                    if (contentType.isNotEmpty() &&
+                        !contentType.contains("text/html", ignoreCase = true) &&
+                        !contentType.contains("application/xhtml+xml", ignoreCase = true)
+                    ) {
+                        return@withContext null
                     }
+
+                    val charsetName = CHARSET_REGEX.find(contentType)?.groupValues?.getOrNull(1)
+                    val charset = runCatching {
+                        if (charsetName != null) Charset.forName(charsetName) else Charsets.UTF_8
+                    }.getOrDefault(Charsets.UTF_8)
+
+                    val bodyBytes = ByteArrayOutputStream(8192)
+                    connection.inputStream.use { input ->
+                        val buffer = ByteArray(4096)
+                        var remaining = MAX_HTML_BYTES
+                        while (remaining > 0) {
+                            val read = input.read(buffer, 0, minOf(buffer.size, remaining))
+                            if (read <= 0) break
+                            bodyBytes.write(buffer, 0, read)
+                            remaining -= read
+                        }
+                    }
+
+                    val html = bodyBytes.toString(charset.name())
+                    val preview = parseOpenGraphMeta(cleanUrl, html)
+                    if (preview != null) {
+                        synchronized(cacheLock) {
+                            cache.put(cleanUrl, preview)
+                        }
+                    }
+                    return@withContext preview
                 }
-                preview
+                null
             } catch (_: Throwable) {
                 null
             } finally {

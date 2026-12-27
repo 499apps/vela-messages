@@ -144,11 +144,29 @@ object CloudBackupManager {
         bytes.size.toLong()
     }
 
-    /** Reads all bytes from a SAF document URI. */
-    fun readBytesFromDocumentUri(context: Context, uri: Uri): Result<ByteArray> = runCatching {
+    /** Reads bytes from a SAF document URI with a strict safety cap (default 64 MB) to prevent OOM DoS. */
+    fun readBytesFromDocumentUri(
+        context: Context,
+        uri: Uri,
+        maxBytes: Int = 64 * 1024 * 1024
+    ): Result<ByteArray> = runCatching {
         val input = context.contentResolver.openInputStream(uri)
             ?: throw IOException("Unable to open backup document for reading.")
-        input.use { it.readBytes() }
+        val output = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0
+        input.use { stream ->
+            while (true) {
+                val read = stream.read(buffer)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) {
+                    throw IOException("Backup file exceeds maximum safe size ($maxBytes bytes).")
+                }
+                output.write(buffer, 0, read)
+            }
+        }
+        output.toByteArray()
     }
 
     /** Returns true if [provider]'s Android app is installed, or always true for custom/local folders. */

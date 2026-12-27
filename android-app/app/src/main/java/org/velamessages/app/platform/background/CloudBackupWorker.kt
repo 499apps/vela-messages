@@ -20,7 +20,9 @@ import org.velamessages.app.data.CloudBackupTarget
 import org.velamessages.app.data.PersistedSnapshot
 import org.velamessages.app.data.VelaBackupCrypto
 import org.velamessages.app.data.VelaLocalDatabase
+import org.velamessages.app.platform.security.VelaKeystoreHelper
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * WorkManager worker that serializes (and optionally AES-256-GCM encrypts) a
@@ -40,17 +42,28 @@ class CloudBackupWorker(
             return@withContext Result.success()
         }
 
-        val passphrase = inputData.getString(KEY_PASSPHRASE)?.takeIf { it.isNotBlank() }
+        // NEVER read plaintext passphrases from WorkManager Data.
+        // Prefer ephemeral in-memory passphrase for one-shot runs, then Android Keystore-wrapped secret.
+        val ephemeralChars = pendingPassphraseRef.getAndSet(null)
+        val passphrase = try {
+            ephemeralChars?.let { String(it) }?.takeIf { it.isNotBlank() }
+                ?: VelaKeystoreHelper.loadBackupPassphrase(ctx)
+        } finally {
+            ephemeralChars?.fill('\u0000')
+        }
         val retentionCount = inputData.getInt(KEY_RETENTION_COUNT, DEFAULT_RETENTION_COUNT)
         val nowMs = System.currentTimeMillis()
-        val encrypted = passphrase != null
+
+        // Refuse silently writing unencrypted plaintext JSON to cloud-synced folders
+        if (passphrase.isNullOrBlank() || passphrase.length < VelaBackupCrypto.MIN_PASSPHRASE_LENGTH) {
+            val errorText = "Encrypted backup passphrase (${VelaBackupCrypto.MIN_PASSPHRASE_LENGTH}+ chars) required before uploading to cloud folders."
+            val failedTargets = targets.map { it.copy(lastError = errorText) }
+            persistTargetUpdates(ctx, failedTargets, hasExternalProvider = provider != null)
+            return@withContext Result.failure()
+        }
 
         val payloadBytes = try {
-            if (passphrase != null) {
-                VelaBackupCrypto.encryptSnapshot(snapshot, passphrase)
-            } else {
-                VelaBackupCrypto.snapshotToJson(snapshot).toByteArray(Charsets.UTF_8)
-            }
+            VelaBackupCrypto.encryptSnapshot(snapshot, passphrase)
         } catch (ex: IllegalArgumentException) {
             val errorText = ex.message ?: "Invalid backup configuration"
             val failedTargets = targets.map { it.copy(lastError = errorText) }
@@ -58,7 +71,7 @@ class CloudBackupWorker(
             return@withContext Result.failure()
         }
 
-        val fileName = CloudBackupManager.buildBackupFileName(encrypted = encrypted, nowMs = nowMs)
+        val fileName = CloudBackupManager.buildBackupFileName(encrypted = true, nowMs = nowMs)
         var successCount = 0
         val updatedTargets = ArrayList<CloudBackupTarget>(targets.size)
 
@@ -113,9 +126,11 @@ class CloudBackupWorker(
     companion object {
         const val WORK_NAME_PERIODIC = "vela_cloud_backup_periodic"
         const val WORK_NAME_ONE_TIME = "vela_cloud_backup_now"
-        const val KEY_PASSPHRASE = "passphrase"
         const val KEY_RETENTION_COUNT = "retention_count"
         const val DEFAULT_RETENTION_COUNT = 5
+
+        /** Ephemeral in-memory passphrase slot for one-shot runs (never written to WorkManager DB). */
+        private val pendingPassphraseRef = AtomicReference<CharArray?>(null)
 
         /** Optional injectable provider returning the current [PersistedSnapshot]. */
         var snapshotProvider: ((Context) -> PersistedSnapshot)? = null
@@ -147,14 +162,20 @@ class CloudBackupWorker(
             )
         }
 
-        /** Enqueues an immediate one-shot cloud backup, optionally encrypted with [passphrase]. */
+        /**
+         * Enqueues an immediate one-shot encrypted cloud backup without storing [passphrase]
+         * in WorkManager's plaintext database. Saves to Android Keystore when provided.
+         */
         fun runNow(context: Context, passphrase: String? = null) {
-            val dataBuilder = Data.Builder()
             if (!passphrase.isNullOrBlank()) {
-                dataBuilder.putString(KEY_PASSPHRASE, passphrase)
+                VelaKeystoreHelper.saveBackupPassphrase(context, passphrase)
+                pendingPassphraseRef.getAndSet(passphrase.toCharArray())?.fill('\u0000')
             }
+            val data = Data.Builder()
+                .putInt(KEY_RETENTION_COUNT, DEFAULT_RETENTION_COUNT)
+                .build()
             val request = OneTimeWorkRequestBuilder<CloudBackupWorker>()
-                .setInputData(dataBuilder.build())
+                .setInputData(data)
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 WORK_NAME_ONE_TIME,

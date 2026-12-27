@@ -41,7 +41,7 @@ class HeadlessSmsSendService : Service() {
                         body = message,
                         subscriptionId = sim?.subscriptionId
                     )
-                    Log.i(TAG, "Dispatched headless quick reply to $address")
+                    Log.i(TAG, "Dispatched headless quick reply (len=${message.length})")
                 }
             }
         }

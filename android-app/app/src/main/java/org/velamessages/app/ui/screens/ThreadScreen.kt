@@ -2044,8 +2044,10 @@ fun ThreadScreen(
                                     var richPreview by remember(linkEntity.value, settings.richLinkPreviewsEnabled) {
                                         mutableStateOf<RichLinkPreview?>(null)
                                     }
-                                    LaunchedEffect(linkEntity.value, settings.richLinkPreviewsEnabled) {
-                                        if (settings.richLinkPreviewsEnabled) {
+                                    LaunchedEffect(linkEntity.value, settings.richLinkPreviewsEnabled, conversation?.displayName, conversation?.category) {
+                                        val isSavedContact = !conversation?.displayName.isNullOrBlank() &&
+                                            conversation?.category != org.velamessages.app.data.InboxCategory.SPAM
+                                        if (settings.richLinkPreviewsEnabled && isSavedContact) {
                                             richPreview = LinkMetadataFetcher.fetchIfEnabled(linkEntity.value, true)
                                         }
                                     }

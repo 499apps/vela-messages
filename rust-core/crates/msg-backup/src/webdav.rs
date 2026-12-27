@@ -1,15 +1,28 @@
+use std::fmt;
+use std::time::Duration;
+
 use quick_xml::events::Event;
 use quick_xml::Reader;
-use reqwest::{header, Client, Method, StatusCode};
+use reqwest::{header, redirect, Client, Method, StatusCode};
 use serde::{Deserialize, Serialize};
 
 use crate::{BackupError, Result};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebDavConfig {
     pub base_url: String,
     pub username: String,
     pub password: String,
+}
+
+impl fmt::Debug for WebDavConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebDavConfig")
+            .field("base_url", &self.base_url)
+            .field("username", &self.username)
+            .field("password", &"[REDACTED]")
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,8 +43,16 @@ pub struct WebDavClient {
 
 impl WebDavClient {
     pub fn new(config: WebDavConfig) -> Result<Self> {
+        if !config.base_url.trim().to_ascii_lowercase().starts_with("https://") {
+            return Err(BackupError::Http(
+                "WebDAV requires an https:// URL so credentials are never sent in plaintext".to_string(),
+            ));
+        }
         let http = Client::builder()
             .use_rustls_tls()
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(60))
+            .redirect(redirect::Policy::none())
             .build()
             .map_err(|e| BackupError::Http(e.to_string()))?;
         Ok(Self { http, config })
@@ -222,5 +243,30 @@ fn local_tag_name(raw: &[u8]) -> String {
     match s.rsplit_once(':') {
         Some((_, local)) => local.to_ascii_lowercase(),
         None => s.to_ascii_lowercase(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webdav_rejects_http_and_redacts_password() {
+        let cfg = WebDavConfig {
+            base_url: "http://insecure.example/dav".to_string(),
+            username: "alice".to_string(),
+            password: "super-secret-password".to_string(),
+        };
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("super-secret-password"));
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(WebDavClient::new(cfg).is_err());
+
+        let https_cfg = WebDavConfig {
+            base_url: "https://secure.example/dav".to_string(),
+            username: "alice".to_string(),
+            password: "pw".to_string(),
+        };
+        assert!(WebDavClient::new(https_cfg).is_ok());
     }
 }

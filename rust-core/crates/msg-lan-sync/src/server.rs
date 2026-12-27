@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -10,7 +10,6 @@ use futures_util::{SinkExt, StreamExt};
 use msg_domain::{DomainError, InboxCategory, SearchQuery};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch};
-use tower_http::cors::{Any, CorsLayer};
 
 use crate::auth::SessionStore;
 use crate::{LanEvent, LanSyncBackend};
@@ -26,11 +25,8 @@ pub struct AppState {
 }
 
 pub fn build_router(state: AppState) -> Router {
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
-        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::ACCEPT]);
-
+    // Companion UI is served same-origin at `/`; omit wildcard CORS so external websites
+    // in the desktop browser cannot probe `/api/health` or call `/api/pair`.
     Router::new()
         .route("/", get(index_handler))
         .route("/api/health", get(health_handler))
@@ -43,8 +39,23 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/sims", get(list_sims_handler))
         .route("/api/otps", get(list_otps_handler))
         .route("/ws", get(ws_handler))
-        .layer(cors)
         .with_state(state)
+}
+
+fn is_origin_allowed(headers: &HeaderMap) -> bool {
+    let Some(origin_raw) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+        // Non-browser native clients typically omit Origin.
+        return true;
+    };
+    let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let origin_host_port = origin_raw
+        .trim()
+        .strip_prefix("http://")
+        .or_else(|| origin_raw.trim().strip_prefix("https://"))
+        .map(|rest| rest.split('/').next().unwrap_or(rest));
+    matches!(origin_host_port, Some(h) if h.eq_ignore_ascii_case(host.trim()))
 }
 
 #[derive(Debug, Serialize)]
@@ -356,6 +367,9 @@ async fn ws_handler(
     Query(query): Query<WsQuery>,
     ws: WebSocketUpgrade,
 ) -> Response {
+    if !is_origin_allowed(&headers) {
+        return json_error(StatusCode::FORBIDDEN, "cross-origin WebSocket upgrade rejected");
+    }
     let token = extract_bearer_token(&headers)
         .or(query.token.as_deref())
         .map(str::trim)

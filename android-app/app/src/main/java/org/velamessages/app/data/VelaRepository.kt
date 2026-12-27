@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.velamessages.app.BuildConfig
+import org.velamessages.app.platform.security.VelaVaultCrypto
 import java.util.Calendar
 import java.util.UUID
 
@@ -109,6 +110,90 @@ class VelaRepository(
     private var persistJob: Job? = null
 
     private val _dedupKeys = mutableSetOf<String>()
+
+    @Volatile
+    private var vaultKeyBytes: ByteArray? = null
+
+    private fun vaultPrefs(): SharedPreferences? =
+        prefs // fallback sharedprefs only when vaultPrefs param omitted; dedicated helper below
+
+    private val dedicatedVaultPrefs: SharedPreferences? = null
+
+    // Optional vault prefs injected from create(context) so vault salt/verifier never live in vela_settings.xml
+    private var externalVaultPrefs: SharedPreferences? = null
+
+    fun attachVaultPrefs(vaultPrefs: SharedPreferences) {
+        externalVaultPrefs = vaultPrefs
+    }
+
+    private fun activeVaultPrefs(): SharedPreferences? = externalVaultPrefs ?: prefs
+
+    /**
+     * Derives a 256-bit AES-GCM key via PBKDF2-HMAC-SHA256 (600,000 iterations),
+     * stores ONLY the random salt + encrypted verifier blob (never the raw passphrase),
+     * and unlocks the vault in memory.
+     */
+    fun configureVaultPassphrase(passphrase: String): Boolean {
+        val clean = passphrase.trim()
+        if (clean.length < VelaVaultCrypto.MIN_PASSPHRASE_LENGTH) return false
+        val salt = VelaVaultCrypto.generateSalt()
+        val key = VelaVaultCrypto.deriveKey(clean, salt)
+        val verifier = VelaVaultCrypto.createVerifierB64(key)
+        vaultKeyBytes?.fill(0)
+        vaultKeyBytes = key
+        activeVaultPrefs()?.edit()?.apply {
+            putString("vault_salt_b64", VelaVaultCrypto.encodeSalt(salt))
+            putString("vault_verifier_b64", verifier)
+            apply()
+        }
+        updateSettings { it.copy(vaultPassphraseConfigured = true, vaultUnlocked = true) }
+        return true
+    }
+
+    /** Verifies [passphrase] against the stored salt + verifier and unlocks Vault in memory. */
+    fun unlockVaultWithPassphrase(passphrase: String): Boolean {
+        val clean = passphrase.trim()
+        if (clean.isEmpty()) return false
+        val vp = activeVaultPrefs() ?: return false
+        val saltB64 = vp.getString("vault_salt_b64", null) ?: return false
+        val verifierB64 = vp.getString("vault_verifier_b64", null) ?: return false
+        val salt = runCatching { VelaVaultCrypto.decodeSalt(saltB64) }.getOrNull() ?: return false
+        val derived = VelaVaultCrypto.deriveKey(clean, salt)
+        return if (VelaVaultCrypto.verifyKey(derived, verifierB64)) {
+            vaultKeyBytes?.fill(0)
+            vaultKeyBytes = derived
+            updateSettings { it.copy(vaultUnlocked = true) }
+            true
+        } else {
+            derived.fill(0)
+            false
+        }
+    }
+
+    /** Zeroizes the in-memory Vault key immediately and re-locks the UI state. */
+    fun lockVault() {
+        vaultKeyBytes?.fill(0)
+        vaultKeyBytes = null
+        if (_settings.value.vaultUnlocked) {
+            _settings.update { it.copy(vaultUnlocked = false) }
+        }
+    }
+
+    fun isVaultKeyLoaded(): Boolean = vaultKeyBytes != null
+
+    /** Encrypts a message body for a vault-locked chat if a vault key is loaded in memory. */
+    fun encryptVaultBodyIfLocked(messageId: String, body: String): String {
+        val key = vaultKeyBytes ?: return body
+        return VelaVaultCrypto.encryptBody(key, messageId, body)
+    }
+
+    /** Decrypts a vault-encrypted envelope body when the vault key is unlocked in memory. */
+    fun decryptVaultBodyIfUnlocked(messageId: String, body: String): String {
+        if (!VelaVaultCrypto.isEncryptedEnvelope(body)) return body
+        val key = vaultKeyBytes ?: return "[Locked Vault Message]"
+        return runCatching { VelaVaultCrypto.decryptBody(key, messageId, body) }
+            .getOrDefault("[Unable to Decrypt]")
+    }
 
     init {
         if (asyncInit && (localDb != null || backgroundBootstrap != null)) {
@@ -1751,7 +1836,8 @@ class VelaRepository(
             }.getOrDefault(CloudBackupSchedule.OFF),
             cloudBackupRetentionCount = p.getInt("cloud_backup_retention", 5),
             initialHistoryImportCompleted = p.getBoolean("initial_history_import_completed", false),
-            initialImportPromptDismissed = p.getBoolean("initial_import_prompt_dismissed", false)
+            initialImportPromptDismissed = p.getBoolean("initial_import_prompt_dismissed", false),
+            blockScreenshots = p.getBoolean("block_screenshots", false)
         )
     }
 
@@ -1786,6 +1872,7 @@ class VelaRepository(
             putInt("cloud_backup_retention", s.cloudBackupRetentionCount)
             putBoolean("initial_history_import_completed", s.initialHistoryImportCompleted)
             putBoolean("initial_import_prompt_dismissed", s.initialImportPromptDismissed)
+            putBoolean("block_screenshots", s.blockScreenshots)
             apply()
         }
     }
@@ -1799,6 +1886,7 @@ class VelaRepository(
         fun create(context: Context): VelaRepository {
             val appCtx = context.applicationContext
             val prefs = appCtx.getSharedPreferences("vela_settings", Context.MODE_PRIVATE)
+            val vaultPrefs = appCtx.getSharedPreferences("vela_vault_prefs", Context.MODE_PRIVATE)
             val adapter = RustEngineAdapter()
             val dbPath = java.io.File(appCtx.filesDir, "vela_rust_engine.db").absolutePath
             val localDb = VelaLocalDatabase(appCtx)
@@ -1811,7 +1899,7 @@ class VelaRepository(
                 backgroundBootstrap = {
                     adapter.attachRustEngine(dbPath)
                 }
-            )
+            ).also { it.attachVaultPrefs(vaultPrefs) }
         }
     }
 }

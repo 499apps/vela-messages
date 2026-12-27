@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.activity.SystemBarStyle
@@ -69,6 +70,13 @@ class MainActivity : FragmentActivity() {
                     navigationBarStyle = barStyle
                 )
             }
+            LaunchedEffect(settings.blockScreenshots, settings.vaultUnlocked) {
+                if (settings.blockScreenshots || settings.vaultUnlocked) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
             VelaTheme(settings = settings) {
                 VelaNavHost(
                     activity = this,
@@ -81,6 +89,12 @@ class MainActivity : FragmentActivity() {
                 )
             }
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Auto-lock Vault & zeroize in-memory Vault key whenever the app moves to background
+        (application as? VelaApplication)?.repository?.lockVault()
     }
 
     override fun onNewIntent(intent: Intent) {

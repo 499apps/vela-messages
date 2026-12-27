@@ -100,6 +100,20 @@ fun LanSyncScreen(repository: VelaRepository) {
                 }
             }
 
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = androidx.compose.material3.CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                )
+            ) {
+                Text(
+                    text = "Security notice: LAN Sync serves over local HTTP on your Wi-Fi network. Use only on trusted private home or office Wi-Fi — avoid public/hotel Wi-Fi.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+
             if (state.isRunning && qrBitmap != null) {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(

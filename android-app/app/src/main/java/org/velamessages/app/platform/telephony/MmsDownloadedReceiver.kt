@@ -39,7 +39,7 @@ class MmsDownloadedReceiver : BroadcastReceiver() {
 
             val pduFile = File(pduPath)
             if (!pduFile.exists() || pduFile.length() <= 0L) {
-                Log.w(TAG, "Downloaded MMS PDU missing or empty: $pduPath")
+                Log.w(TAG, "Downloaded MMS PDU missing or empty")
                 return
             }
 
@@ -112,7 +112,7 @@ class MmsDownloadedReceiver : BroadcastReceiver() {
                 target.writeBytes(part.bytes)
                 true
             }.onFailure {
-                Log.w(TAG, "Failed writing MMS part to ${target.absolutePath}", it)
+                Log.w(TAG, "Failed writing MMS media part")
             }.getOrDefault(false)
             if (wrote) {
                 out.add(
@@ -175,7 +175,7 @@ class MmsDownloadedReceiver : BroadcastReceiver() {
         runCatching {
             val file = File(pduPath)
             if (file.exists() && !file.delete()) {
-                Log.w(TAG, "Could not delete temp downloaded MMS PDU: $pduPath")
+                Log.w(TAG, "Could not delete temp downloaded MMS PDU")
             }
         }
     }

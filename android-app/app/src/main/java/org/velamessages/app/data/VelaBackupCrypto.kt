@@ -19,8 +19,8 @@ import javax.crypto.spec.SecretKeySpec
  * Authenticated encryption and JSON serialization for Vela `.velabak` backup archives.
  *
  * Wire format:
- *   - Magic header: `"VELABAK2"` (8 ASCII bytes)
- *   - Salt:         16 random bytes (PBKDF2WithHmacSHA256, 100,000 iterations, 256-bit key)
+ *   - Magic header: `"VELABAK3"` (8 ASCII bytes, 600k PBKDF2) or legacy `"VELABAK2"` (100k PBKDF2)
+ *   - Salt:         16 random bytes (PBKDF2WithHmacSHA256, 256-bit key)
  *   - IV:           12 random bytes (AES-256-GCM)
  *   - Ciphertext:   AES-256-GCM output (with 128-bit auth tag) over GZIP(UTF-8 JSON snapshot)
  *
@@ -28,24 +28,35 @@ import javax.crypto.spec.SecretKeySpec
  */
 object VelaBackupCrypto {
 
-    const val MAGIC_HEADER = "VELABAK2"
-    const val PBKDF2_ITERATIONS = 100_000
+    const val MAGIC_HEADER = "VELABAK3"
+    const val LEGACY_MAGIC_HEADER = "VELABAK2"
+    const val PBKDF2_ITERATIONS = 600_000
+    const val LEGACY_PBKDF2_ITERATIONS = 100_000
     const val MIN_PASSPHRASE_LENGTH = 8
+    const val MAX_DECOMPRESSED_BYTES = 128 * 1024 * 1024
 
     private val MAGIC_BYTES = MAGIC_HEADER.toByteArray(Charsets.US_ASCII)
+    private val LEGACY_MAGIC_BYTES = LEGACY_MAGIC_HEADER.toByteArray(Charsets.US_ASCII)
     private const val SALT_LENGTH_BYTES = 16
     private const val IV_LENGTH_BYTES = 12
     private const val HEADER_LENGTH_BYTES = 8 + SALT_LENGTH_BYTES + IV_LENGTH_BYTES
     private const val GCM_TAG_LENGTH_BITS = 128
     private const val GCM_TAG_LENGTH_BYTES = GCM_TAG_LENGTH_BITS / 8
     private const val KEY_LENGTH_BITS = 256
-    private const val FORMAT_VERSION = 2
+    private const val FORMAT_VERSION = 3
     private const val JSON_FORMAT_TAG = "VELA_SNAPSHOT"
 
     private const val KDF_ALGORITHM = "PBKDF2WithHmacSHA256"
     private const val CIPHER_TRANSFORMATION = "AES/GCM/NoPadding"
 
     private val secureRandom = SecureRandom()
+
+    /** Returns true if [bytes] begins with a supported encrypted archive header (`VELABAK3` or `VELABAK2`). */
+    fun isEncryptedArchive(bytes: ByteArray): Boolean {
+        if (bytes.size < MAGIC_BYTES.size) return false
+        val magic = bytes.copyOfRange(0, MAGIC_BYTES.size)
+        return magic.contentEquals(MAGIC_BYTES) || magic.contentEquals(LEGACY_MAGIC_BYTES)
+    }
 
     /** Encrypts [snapshot] into a `.velabak` archive authenticated with AES-256-GCM. */
     fun encryptSnapshot(snapshot: PersistedSnapshot, passphrase: String): ByteArray {
@@ -97,8 +108,12 @@ object VelaBackupCrypto {
         }
 
         val magic = archiveBytes.copyOfRange(0, MAGIC_BYTES.size)
-        if (!magic.contentEquals(MAGIC_BYTES)) {
-            throw IllegalArgumentException("Invalid backup archive format (expected $MAGIC_HEADER header).")
+        val iterations = when {
+            magic.contentEquals(MAGIC_BYTES) -> PBKDF2_ITERATIONS
+            magic.contentEquals(LEGACY_MAGIC_BYTES) -> LEGACY_PBKDF2_ITERATIONS
+            else -> throw IllegalArgumentException(
+                "Invalid backup archive format (expected $MAGIC_HEADER or $LEGACY_MAGIC_HEADER header)."
+            )
         }
 
         val header = archiveBytes.copyOfRange(0, HEADER_LENGTH_BYTES)
@@ -106,7 +121,7 @@ object VelaBackupCrypto {
         val iv = archiveBytes.copyOfRange(MAGIC_BYTES.size + SALT_LENGTH_BYTES, HEADER_LENGTH_BYTES)
         val ciphertext = archiveBytes.copyOfRange(HEADER_LENGTH_BYTES, archiveBytes.size)
 
-        val keyBytes = deriveKeyBytes(passphrase, salt)
+        val keyBytes = deriveKeyBytes(passphrase, salt, iterations)
         val compressedJson = try {
             val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
             cipher.init(
@@ -525,9 +540,13 @@ object VelaBackupCrypto {
         errorMessage = obj.optStringOrNull("errorMessage")
     )
 
-    private fun deriveKeyBytes(passphrase: String, salt: ByteArray): ByteArray {
+    private fun deriveKeyBytes(
+        passphrase: String,
+        salt: ByteArray,
+        iterations: Int = PBKDF2_ITERATIONS
+    ): ByteArray {
         val chars = passphrase.toCharArray()
-        val spec = PBEKeySpec(chars, salt, PBKDF2_ITERATIONS, KEY_LENGTH_BITS)
+        val spec = PBEKeySpec(chars, salt, iterations, KEY_LENGTH_BITS)
         return try {
             SecretKeyFactory.getInstance(KDF_ALGORITHM).generateSecret(spec).encoded
         } finally {
@@ -542,7 +561,23 @@ object VelaBackupCrypto {
         return output.toByteArray()
     }
 
-    internal fun gunzip(bytes: ByteArray): ByteArray {
-        return GZIPInputStream(ByteArrayInputStream(bytes)).use { it.readBytes() }
+    internal fun gunzip(bytes: ByteArray, maxBytes: Int = MAX_DECOMPRESSED_BYTES): ByteArray {
+        val out = ByteArrayOutputStream(minOf(bytes.size * 2, maxBytes).coerceAtLeast(64))
+        val buffer = ByteArray(8192)
+        var total = 0
+        GZIPInputStream(ByteArrayInputStream(bytes)).use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) {
+                    throw IllegalArgumentException(
+                        "Backup archive exceeds maximum safe uncompressed size ($maxBytes bytes)."
+                    )
+                }
+                out.write(buffer, 0, read)
+            }
+        }
+        return out.toByteArray()
     }
 }

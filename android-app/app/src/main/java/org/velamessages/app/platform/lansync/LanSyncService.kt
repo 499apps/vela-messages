@@ -89,7 +89,7 @@ class LanSyncService : Service() {
     }
 
     private fun generatePairingToken(): String {
-        val bytes = ByteArray(12)
+        val bytes = ByteArray(32)
         SecureRandom().nextBytes(bytes)
         return bytes.joinToString("") { "%02x".format(it) }
     }

@@ -65,12 +65,17 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+const MAX_FAILED_PAIR_ATTEMPTS: u32 = 5;
+const PAIR_LOCKOUT_MS: i64 = 60_000;
+
 #[derive(Debug)]
 struct AuthState {
     pairing_token_hash: [u8; 32],
     pairing_token: String,
     fingerprint: String,
     sessions: HashMap<String, SessionRecord>,
+    failed_pair_attempts: u32,
+    pair_locked_until_ms: i64,
 }
 
 /// Thread-safe in-memory pairing token and bearer session store.
@@ -100,6 +105,8 @@ impl SessionStore {
                 pairing_token: token,
                 fingerprint,
                 sessions: HashMap::new(),
+                failed_pair_attempts: 0,
+                pair_locked_until_ms: 0,
             }),
             revoked_tx,
         }
@@ -137,18 +144,29 @@ impl SessionStore {
             }
         };
 
+        let now_ms = Utc::now().timestamp_millis();
         let mut state = self.state.write().expect("auth lock poisoned");
+        if now_ms < state.pair_locked_until_ms {
+            return Err(DomainError::Unauthorized(
+                "too many failed pairing attempts; retry in 60s".to_string(),
+            ));
+        }
         if !constant_time_eq(&state.pairing_token_hash, &candidate_hash) {
+            state.failed_pair_attempts = state.failed_pair_attempts.saturating_add(1);
+            if state.failed_pair_attempts >= MAX_FAILED_PAIR_ATTEMPTS {
+                state.pair_locked_until_ms = now_ms + PAIR_LOCKOUT_MS;
+                state.failed_pair_attempts = 0;
+            }
             return Err(DomainError::Unauthorized("invalid pairing token".to_string()));
         }
+        state.failed_pair_attempts = 0;
+        state.pair_locked_until_ms = 0;
         if self.max_sessions > 0 && state.sessions.len() >= self.max_sessions {
             return Err(DomainError::Validation(format!(
                 "maximum paired sessions ({}) reached; revoke an existing session first",
                 self.max_sessions
             )));
         }
-
-        let now_ms = Utc::now().timestamp_millis();
         let session_id = Uuid::new_v4().to_string();
         let session_token = generate_random_token();
         let token_hash = sha256_bytes(&session_token);
@@ -233,6 +251,8 @@ impl SessionStore {
         state.pairing_token = new_token.clone();
         state.pairing_token_hash = new_hash;
         state.fingerprint = new_fp.clone();
+        state.failed_pair_attempts = 0;
+        state.pair_locked_until_ms = 0;
         (new_token, new_fp)
     }
 }
@@ -266,5 +286,19 @@ mod tests {
         assert!(constant_time_eq(b"abcdef", b"abcdef"));
         assert!(!constant_time_eq(b"abcdef", b"abcdeg"));
         assert!(!constant_time_eq(b"abc", b"abcd"));
+    }
+
+    #[test]
+    fn pair_rate_limit_locks_out_after_repeated_failures() {
+        let store = SessionStore::new(None, 4);
+        let token = store.pairing_token();
+        for _ in 0..MAX_FAILED_PAIR_ATTEMPTS {
+            assert!(store.pair_device("wrong", "Attacker").is_err());
+        }
+        let locked = store.pair_device(&token, "Legit").unwrap_err();
+        assert!(locked.to_string().contains("too many failed pairing attempts"));
+        // Rotating pairing token clears lockout
+        let (new_token, _) = store.rotate_pairing_token();
+        assert!(store.pair_device(&new_token, "Legit").is_ok());
     }
 }

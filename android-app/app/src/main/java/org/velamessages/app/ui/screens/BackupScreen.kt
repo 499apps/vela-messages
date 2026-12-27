@@ -66,6 +66,7 @@ import org.velamessages.app.data.ExportResult
 import org.velamessages.app.data.VelaBackupCrypto
 import org.velamessages.app.data.VelaRepository
 import org.velamessages.app.platform.background.CloudBackupWorker
+import org.velamessages.app.platform.security.VelaKeystoreHelper
 import org.velamessages.app.ui.components.formatByteSize
 import org.velamessages.app.ui.components.formatExactDateTime
 
@@ -86,12 +87,16 @@ fun BackupScreen(
     var lastExport by remember { mutableStateOf<ExportResult?>(null) }
     var pendingTreeProvider by remember { mutableStateOf<CloudBackupProvider?>(null) }
     var isWorking by remember { mutableStateOf(false) }
+    var pendingPlaintextCloudTarget by remember { mutableStateOf<CloudBackupTarget?>(null) }
 
-    val buildBackupBytes: () -> Pair<String, ByteArray> = {
+    val buildBackupBytes: (String?) -> Pair<String, ByteArray> = { explicitPass ->
         val snapshot = repository.exportPersistedSnapshot()
-        if (passphrase.length >= 8) {
+        val effectivePass = explicitPass?.takeIf { it.length >= 8 }
+            ?: passphrase.takeIf { it.length >= 8 }
+            ?: VelaKeystoreHelper.loadBackupPassphrase(context)?.takeIf { it.length >= 8 }
+        if (effectivePass != null) {
             CloudBackupManager.buildBackupFileName(encrypted = true) to
-                VelaBackupCrypto.encryptSnapshot(snapshot, passphrase)
+                VelaBackupCrypto.encryptSnapshot(snapshot, effectivePass)
         } else {
             CloudBackupManager.buildBackupFileName(encrypted = false) to
                 VelaBackupCrypto.snapshotToJson(snapshot).toByteArray(Charsets.UTF_8)
@@ -138,7 +143,7 @@ fun BackupScreen(
             isWorking = true
             val outcome = withContext(Dispatchers.IO) {
                 runCatching {
-                    val (fileName, bytes) = buildBackupBytes()
+                    val (fileName, bytes) = buildBackupBytes(passphrase.takeIf { it.length >= 8 })
                     context.contentResolver.openOutputStream(targetUri)?.use { out ->
                         out.write(bytes)
                         out.flush()
@@ -164,7 +169,7 @@ fun BackupScreen(
             val outcome = withContext(Dispatchers.IO) {
                 runCatching {
                     val bytes = CloudBackupManager.readBytesFromDocumentUri(context, uri).getOrThrow()
-                    if (bytes.size >= 8 && String(bytes, 0, 8, Charsets.US_ASCII) == "VELABAK2") {
+                    if (VelaBackupCrypto.isEncryptedArchive(bytes)) {
                         require(passphrase.length >= 8) { "Enter your 8+ character passphrase first." }
                         VelaBackupCrypto.decryptSnapshot(bytes, passphrase)
                     } else {
@@ -186,12 +191,18 @@ fun BackupScreen(
         }
     }
 
-    val backUpToTarget: (CloudBackupTarget) -> Unit = { target ->
+    val runCloudUploadConfirmed: (CloudBackupTarget, Boolean) -> Unit = { target, allowPlaintext ->
         scope.launch {
             isWorking = true
             val outcome = withContext(Dispatchers.IO) {
                 runCatching {
-                    val (fileName, bytes) = buildBackupBytes()
+                    val savedPass = passphrase.takeIf { it.length >= 8 }?.also {
+                        VelaKeystoreHelper.saveBackupPassphrase(context, it)
+                    } ?: VelaKeystoreHelper.loadBackupPassphrase(context)?.takeIf { it.length >= 8 }
+                    if (savedPass == null && !allowPlaintext) {
+                        error("ENCRYPTION_REQUIRED")
+                    }
+                    val (fileName, bytes) = buildBackupBytes(savedPass)
                     val written = CloudBackupManager.writeBackupToTreeUri(
                         context = context,
                         treeUri = Uri.parse(target.treeUri),
@@ -218,12 +229,20 @@ fun BackupScreen(
                     Toast.LENGTH_SHORT
                 ).show()
             }.onFailure { err ->
-                repository.upsertCloudBackupTarget(
-                    target.copy(lastError = err.localizedMessage ?: "Write failed")
-                )
-                Toast.makeText(context, "Cloud backup failed: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
+                if (err.message == "ENCRYPTION_REQUIRED") {
+                    pendingPlaintextCloudTarget = target
+                } else {
+                    repository.upsertCloudBackupTarget(
+                        target.copy(lastError = err.localizedMessage ?: "Write failed")
+                    )
+                    Toast.makeText(context, "Cloud backup failed: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
+                }
             }
         }
+    }
+
+    val backUpToTarget: (CloudBackupTarget) -> Unit = { target ->
+        runCloudUploadConfirmed(target, false)
     }
 
     val shareBackupToCloudApp: (CloudBackupProvider) -> Unit = { provider ->
@@ -231,7 +250,7 @@ fun BackupScreen(
             isWorking = true
             val outcome = withContext(Dispatchers.IO) {
                 runCatching {
-                    val (fileName, bytes) = buildBackupBytes()
+                    val (fileName, bytes) = buildBackupBytes(passphrase.takeIf { it.length >= 8 })
                     val file = CloudBackupManager.writeTempBackupFile(context, fileName, bytes)
                     val targetPkg = if (CloudBackupManager.isCloudAppInstalled(context, provider)) {
                         provider.packageName.takeIf { it.isNotBlank() }
@@ -274,7 +293,7 @@ fun BackupScreen(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Encrypted Backup (.velabak)", fontWeight = FontWeight.Bold)
                     Text(
-                        "Real AES-256-GCM authenticated encryption (PBKDF2-SHA256 100k rounds + GZIP). Zero cloud servers or third-party OAuth required.",
+                        "Real AES-256-GCM authenticated encryption (PBKDF2-SHA256 600k rounds + GZIP; VELABAK2 backwards compatible). Stored via Android Keystore for scheduled backups.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -639,5 +658,30 @@ fun BackupScreen(
                 }
             }
         }
+    }
+
+    pendingPlaintextCloudTarget?.let { target ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingPlaintextCloudTarget = null },
+            title = { Text("Upload Unencrypted Backup?") },
+            text = {
+                Text(
+                    "No 8+ character passphrase is set. Uploading an unencrypted .json backup exposes all messages inside ${target.provider.label}. Cancel to set a passphrase first, or continue only if you accept plaintext storage."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingPlaintextCloudTarget = null
+                        runCloudUploadConfirmed(target, true)
+                    }
+                ) { Text("Upload Plaintext") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingPlaintextCloudTarget = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }

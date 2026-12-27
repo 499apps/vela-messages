@@ -306,22 +306,33 @@ fun SettingsScreen(
                             )
                         }
                     }
+                    ToggleRow(
+                        label = "Block Screenshots & Screen Recording",
+                        subtitle = "Enables Android FLAG_SECURE (also auto-enabled while Vault is unlocked)",
+                        checked = settings.blockScreenshots,
+                        onToggle = { repository.updateSettings { s -> s.copy(blockScreenshots = it) } },
+                        modifier = Modifier.testTag("settings_toggle_block_screenshots")
+                    )
                     OutlinedTextField(
                         value = vaultPass,
                         onValueChange = { vaultPass = it },
                         label = {
-                            Text(if (settings.vaultPassphraseConfigured) "Update Vault Passphrase" else "Set Vault Passphrase")
+                            Text(if (settings.vaultPassphraseConfigured) "Update Vault Passphrase (8+ chars)" else "Set Vault Passphrase (8+ chars)")
                         },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Button(
-                        enabled = vaultPass.length >= 4,
+                        enabled = vaultPass.length >= 8,
                         onClick = {
-                            repository.updateSettings { it.copy(vaultPassphraseConfigured = true) }
+                            val ok = repository.configureVaultPassphrase(vaultPass)
                             vaultPass = ""
-                            Toast.makeText(context, "Vault passphrase configured", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(
+                                context,
+                                if (ok) "Vault key derived (PBKDF2 600k + AES-256-GCM)" else "Passphrase must be 8+ characters",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
