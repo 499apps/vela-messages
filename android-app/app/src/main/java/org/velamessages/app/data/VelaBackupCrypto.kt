@@ -262,6 +262,21 @@ object VelaBackupCrypto {
         }
         root.put("cloudTargets", targetsArray)
 
+        val snippetsArray = JSONArray()
+        for (snippet in snapshot.pinnedSnippets) {
+            snippetsArray.put(
+                JSONObject().apply {
+                    put("id", snippet.id)
+                    put("title", snippet.title)
+                    put("body", snippet.body)
+                    put("createdAtMs", snippet.createdAtMs)
+                    put("updatedAtMs", snippet.updatedAtMs)
+                    put("useCount", snippet.useCount)
+                }
+            )
+        }
+        root.put("pinnedSnippets", snippetsArray)
+
         return root.toString()
     }
 
@@ -410,6 +425,23 @@ object VelaBackupCrypto {
             }
         }
 
+        val pinnedSnippets = ArrayList<PinnedSnippet>()
+        root.optJSONArray("pinnedSnippets")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                pinnedSnippets.add(
+                    PinnedSnippet(
+                        id = obj.getString("id"),
+                        title = obj.getString("title"),
+                        body = obj.getString("body"),
+                        createdAtMs = obj.optLong("createdAtMs", 0L),
+                        updatedAtMs = obj.optLong("updatedAtMs", 0L),
+                        useCount = obj.optInt("useCount", 0)
+                    )
+                )
+            }
+        }
+
         return PersistedSnapshot(
             conversations = conversations,
             messagesByConversation = messagesByConversation,
@@ -418,7 +450,8 @@ object VelaBackupCrypto {
             spamRules = spamRules,
             whitelist = whitelist,
             scheduledMessages = scheduledMessages,
-            cloudTargets = cloudTargets
+            cloudTargets = cloudTargets,
+            pinnedSnippets = pinnedSnippets
         )
     }
 

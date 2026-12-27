@@ -84,7 +84,9 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -110,6 +112,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -211,6 +214,10 @@ import org.velamessages.app.platform.background.UndoSendController
 import org.velamessages.app.platform.media.VoiceRecorder
 import org.velamessages.app.platform.telephony.DefaultSmsRoleManager
 import org.velamessages.app.platform.telephony.SmsMmsSender
+import org.velamessages.app.platform.translation.TranslationResult
+import org.velamessages.app.platform.translation.VelaTranslationService
+import org.velamessages.app.ui.components.PinnedSnippetsSheet
+import org.velamessages.app.ui.components.ThreadTranslatePanel
 import org.velamessages.app.ui.components.TransportBadge
 import org.velamessages.app.ui.components.formatExactDateTime
 import org.velamessages.app.ui.components.formatShortTime
@@ -360,6 +367,7 @@ fun ThreadScreen(
         initial = repository.entitiesByConversationId.value[conversationId].orEmpty()
     )
     val recentEmojis by repository.recentEmojis.collectAsState()
+    val pinnedSnippets by repository.pinnedSnippets.collectAsState()
 
     val draftState = rememberTextFieldState(initialText = conversation?.draftText.orEmpty())
     LaunchedEffect(conversationId, draftState.text.toString()) {
@@ -395,6 +403,14 @@ fun ThreadScreen(
     var showContactSheet by remember { mutableStateOf(false) }
     var showEmojiGifSheet by remember { mutableStateOf(false) }
     var emojiGifInitialTab by remember { mutableStateOf(EmojiGifTab.EMOJI) }
+    var showPinnedSnippetsSheet by remember { mutableStateOf(false) }
+    var snippetPrefillBody by remember { mutableStateOf<String?>(null) }
+    var translateModeEnabled by remember(conversationId) { mutableStateOf(false) }
+    var translateTwoColExpanded by remember(conversationId) { mutableStateOf(true) }
+    var translatedByMsgId by remember(conversationId, settings.translateReceiveLang) {
+        mutableStateOf<Map<String, TranslationResult>>(emptyMap())
+    }
+    var translatingMsgIds by remember(conversationId) { mutableStateOf<Set<String>>(emptySet()) }
     var showAttachSheet by remember { mutableStateOf(false) }
     var pendingAttachments by remember { mutableStateOf<List<Attachment>>(emptyList()) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
@@ -868,6 +884,17 @@ fun ThreadScreen(
                             }
                         }
                     }
+                    IconButton(
+                        onClick = { translateModeEnabled = !translateModeEnabled },
+                        modifier = Modifier.testTag("thread_translate_toggle_button")
+                    ) {
+                        Icon(
+                            Icons.Default.Translate,
+                            contentDescription = "Toggle translate mode",
+                            tint = if (translateModeEnabled) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     IconButton(onClick = {
                         val next = !settings.threadNewestFirst
                         repository.updateSettings { it.copy(threadNewestFirst = next) }
@@ -908,6 +935,41 @@ fun ThreadScreen(
                     .imePadding()
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
+                    if (translateModeEnabled) {
+                        ThreadTranslatePanel(
+                            receiveLangCode = settings.translateReceiveLang,
+                            sourceLangCode = settings.translateSourceLang,
+                            targetLangCode = settings.translateTargetLang,
+                            customLibreTranslateUrl = settings.customLibreTranslateUrl,
+                            expanded = translateTwoColExpanded,
+                            onToggleExpanded = { translateTwoColExpanded = !translateTwoColExpanded },
+                            onChangeReceiveLang = { code ->
+                                repository.updateSettings { it.copy(translateReceiveLang = code) }
+                            },
+                            onChangeSourceLang = { code ->
+                                repository.updateSettings { it.copy(translateSourceLang = code) }
+                            },
+                            onChangeTargetLang = { code ->
+                                repository.updateSettings { it.copy(translateTargetLang = code) }
+                            },
+                            onSwapLanguages = {
+                                repository.updateSettings {
+                                    it.copy(
+                                        translateSourceLang = it.translateTargetLang,
+                                        translateTargetLang = it.translateSourceLang
+                                    )
+                                }
+                            },
+                            onCopyTranslation = copyToClipboard,
+                            onInsertIntoComposer = { translated ->
+                                draftState.edit {
+                                    if (length > 0 && !toString().endsWith(" ")) append(" ")
+                                    append(translated)
+                                }
+                            },
+                            onClose = { translateModeEnabled = false }
+                        )
+                    }
                     // Undo-Send countdown chip
                     if (activeUndo != null) {
                         Surface(
@@ -1126,9 +1188,9 @@ fun ThreadScreen(
                     ) {
                         IconButton(
                             onClick = { showAttachSheet = true },
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(34.dp)
                         ) {
-                            Icon(Icons.Default.AttachFile, contentDescription = "Attach")
+                            Icon(Icons.Default.AttachFile, contentDescription = "Attach", modifier = Modifier.size(20.dp))
                         }
                         IconButton(
                             onClick = {
@@ -1136,16 +1198,27 @@ fun ThreadScreen(
                                 showEmojiGifSheet = true
                             },
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(34.dp)
                                 .testTag("composer_emoji_gif_button")
                         ) {
-                            Icon(Icons.Default.EmojiEmotions, contentDescription = "Emoji and GIFs")
+                            Icon(Icons.Default.EmojiEmotions, contentDescription = "Emoji and GIFs", modifier = Modifier.size(20.dp))
+                        }
+                        IconButton(
+                            onClick = {
+                                snippetPrefillBody = null
+                                showPinnedSnippetsSheet = true
+                            },
+                            modifier = Modifier
+                                .size(34.dp)
+                                .testTag("composer_pinned_snippets_button")
+                        ) {
+                            Icon(Icons.Default.Bookmark, contentDescription = "Pinned messages", modifier = Modifier.size(20.dp))
                         }
                         IconButton(
                             onClick = { showScheduleDialog = true },
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(34.dp)
                         ) {
-                            Icon(Icons.Default.Schedule, contentDescription = "Schedule")
+                            Icon(Icons.Default.Schedule, contentDescription = "Schedule", modifier = Modifier.size(20.dp))
                         }
                         Surface(
                             shape = RoundedCornerShape(24.dp),
@@ -1833,11 +1906,18 @@ fun ThreadScreen(
                         bottomEnd = if (isOut && !sameSenderNext) 4.dp else if (isOut) 6.dp else 18.dp
                     )
                     val groupReactions = group.messages.flatMap { it.reactions }
+                    val msgTranslation = translatedByMsgId[msg.id]
+                    val isMsgTranslating = msg.id in translatingMsgIds
+                    val showInlineTButton = translateModeEnabled && !isOut && group.captionText.isNotBlank()
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                     Box(contentAlignment = if (isOut) Alignment.TopEnd else Alignment.TopStart) {
                     Box(
                         modifier = Modifier
                             .padding(bottom = if (groupReactions.isNotEmpty()) 14.dp else 0.dp)
-                            .widthIn(max = if (group.mergedAttachments.isNotEmpty()) 316.dp else 284.dp)
+                            .widthIn(max = if (showInlineTButton) 252.dp else if (group.mergedAttachments.isNotEmpty()) 316.dp else 284.dp)
                             .background(bubbleColor, bubbleShape)
                             .then(
                                 if (isTextSelectionActive) {
@@ -2169,6 +2249,116 @@ fun ThreadScreen(
                             }
                         }
                     }
+                    }
+                        if (showInlineTButton) {
+                            val isTranslated = msgTranslation != null
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isTranslated) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isTranslated) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                                ),
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .testTag("translate_msg_btn_${msg.id}")
+                                    .clickable {
+                                        if (isTranslated) {
+                                            translatedByMsgId = translatedByMsgId - msg.id
+                                        } else if (!isMsgTranslating) {
+                                            translatingMsgIds = translatingMsgIds + msg.id
+                                            val targetCode = settings.translateReceiveLang
+                                            val customUrl = settings.customLibreTranslateUrl
+                                            val srcText = group.captionText
+                                            scope.launch {
+                                                val res = VelaTranslationService.translate(
+                                                    text = srcText,
+                                                    sourceLang = "auto",
+                                                    targetLang = targetCode,
+                                                    customEndpoint = customUrl
+                                                )
+                                                translatingMsgIds = translatingMsgIds - msg.id
+                                                translatedByMsgId = translatedByMsgId + (msg.id to res)
+                                            }
+                                        }
+                                    }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (isMsgTranslating) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "T",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (isTranslated) MaterialTheme.colorScheme.onPrimary
+                                            else MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Inline translated text card under the received bubble
+                    if (translateModeEnabled && !isOut && (isMsgTranslating || msgTranslation != null)) {
+                        val receiveLang = remember(settings.translateReceiveLang) {
+                            VelaTranslationService.languageByCode(settings.translateReceiveLang)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .padding(top = 4.dp)
+                                .widthIn(max = 278.dp)
+                                .testTag("translated_msg_text_${msg.id}")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "Translated → ${receiveLang.name}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    val tText = msgTranslation?.translatedText.orEmpty()
+                                    if (tText.isNotBlank() && msgTranslation?.errorMessage == null) {
+                                        Icon(
+                                            Icons.Default.ContentCopy,
+                                            contentDescription = "Copy translation",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier
+                                                .size(14.dp)
+                                                .clickable { copyToClipboard(tText) }
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = when {
+                                        isMsgTranslating -> "Translating…"
+                                        msgTranslation?.errorMessage != null -> msgTranslation.errorMessage
+                                        else -> msgTranslation?.translatedText.orEmpty()
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (msgTranslation?.errorMessage != null) MaterialTheme.colorScheme.error
+                                    else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
                     }
 
                     // Inline smart on-device entity chips (1-tap Copy code / Maps / Link / Dial)
@@ -2735,6 +2925,20 @@ fun ThreadScreen(
                         ) {
                             Text("Add Reaction", maxLines = 1, softWrap = false)
                         }
+                        if (target.body.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    snippetPrefillBody = target.body
+                                    infoTargetMessage = null
+                                    showPinnedSnippetsSheet = true
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Bookmark, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Save as Pinned Snippet", maxLines = 1, softWrap = false)
+                            }
+                        }
                         OutlinedButton(
                             onClick = {
                                 repository.softDeleteMessage(conversationId, target.id)
@@ -2752,6 +2956,33 @@ fun ThreadScreen(
             }
         }
     }
+    if (showPinnedSnippetsSheet) {
+        PinnedSnippetsSheet(
+            snippets = pinnedSnippets,
+            initialDraftBody = snippetPrefillBody,
+            onInsertSnippet = { snippet ->
+                draftState.edit {
+                    if (length > 0 && !toString().endsWith(" ")) append(" ")
+                    append(snippet.body)
+                }
+                repository.markPinnedSnippetUsed(snippet.id)
+                showPinnedSnippetsSheet = false
+                snippetPrefillBody = null
+            },
+            onSaveSnippet = { title, body, existingId ->
+                repository.savePinnedSnippet(title, body, existingId)
+                snippetPrefillBody = null
+            },
+            onDeleteSnippet = { id ->
+                repository.deletePinnedSnippet(id)
+            },
+            onDismiss = {
+                showPinnedSnippetsSheet = false
+                snippetPrefillBody = null
+            }
+        )
+    }
+
     // In-thread mechanical half-rotary dial for fast per-conversation filtering
     RotarySelectorOverlay(
         visible = threadRotaryOpen,

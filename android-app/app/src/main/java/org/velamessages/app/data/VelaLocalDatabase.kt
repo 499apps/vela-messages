@@ -21,7 +21,8 @@ data class PersistedSnapshot(
     val spamRules: List<SpamRule> = emptyList(),
     val whitelist: Set<String> = emptySet(),
     val scheduledMessages: List<ScheduledMessage> = emptyList(),
-    val cloudTargets: List<CloudBackupTarget> = emptyList()
+    val cloudTargets: List<CloudBackupTarget> = emptyList(),
+    val pinnedSnippets: List<PinnedSnippet> = emptyList()
 )
 
 /**
@@ -205,6 +206,19 @@ class VelaLocalDatabase(
 
         db.execSQL(
             """
+            CREATE TABLE IF NOT EXISTS $TABLE_PINNED_SNIPPETS (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                use_count INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
             CREATE TABLE IF NOT EXISTS $TABLE_KV_META (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -298,7 +312,8 @@ class VelaLocalDatabase(
             tableRowCount(db, TABLE_SPAM_RULES) == 0L &&
             tableRowCount(db, TABLE_WHITELIST) == 0L &&
             tableRowCount(db, TABLE_SCHEDULED_MESSAGES) == 0L &&
-            tableRowCount(db, TABLE_CLOUD_TARGETS) == 0L
+            tableRowCount(db, TABLE_CLOUD_TARGETS) == 0L &&
+            tableRowCount(db, TABLE_PINNED_SNIPPETS) == 0L
     }
 
     /** Loads the entire persisted state into memory. */
@@ -312,6 +327,7 @@ class VelaLocalDatabase(
         val whitelist = loadWhitelist(db)
         val scheduledMessages = loadScheduledMessages(db)
         val cloudTargets = loadCloudTargets(db)
+        val pinnedSnippets = loadPinnedSnippets(db)
         return PersistedSnapshot(
             conversations = conversations,
             messagesByConversation = messagesByConversation,
@@ -320,7 +336,8 @@ class VelaLocalDatabase(
             spamRules = spamRules,
             whitelist = whitelist,
             scheduledMessages = scheduledMessages,
-            cloudTargets = cloudTargets
+            cloudTargets = cloudTargets,
+            pinnedSnippets = pinnedSnippets
         )
     }
 
@@ -337,6 +354,7 @@ class VelaLocalDatabase(
             db.delete(TABLE_WHITELIST, null, null)
             db.delete(TABLE_SCHEDULED_MESSAGES, null, null)
             db.delete(TABLE_CLOUD_TARGETS, null, null)
+            db.delete(TABLE_PINNED_SNIPPETS, null, null)
 
             db.compileStatement(INSERT_CONVERSATION_SQL).use { stmt ->
                 for (conv in snapshot.conversations) {
@@ -400,6 +418,7 @@ class VelaLocalDatabase(
             }
 
             insertCloudTargets(db, snapshot.cloudTargets)
+            insertPinnedSnippets(db, snapshot.pinnedSnippets)
 
             putMeta(db, META_SCHEMA_VERSION, DATABASE_VERSION.toString())
             putMeta(db, META_LAST_SAVED_AT_MS, System.currentTimeMillis().toString())
@@ -658,6 +677,67 @@ class VelaLocalDatabase(
                 SQLiteDatabase.CONFLICT_REPLACE
             )
         }
+    }
+
+    /** Replaces all saved reusable pinned snippets atomically. */
+    fun savePinnedSnippets(snippets: List<PinnedSnippet>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete(TABLE_PINNED_SNIPPETS, null, null)
+            insertPinnedSnippets(db, snippets)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun insertPinnedSnippets(db: SQLiteDatabase, snippets: List<PinnedSnippet>) {
+        for (snippet in snippets) {
+            db.insertWithOnConflict(
+                TABLE_PINNED_SNIPPETS,
+                null,
+                pinnedSnippetToContentValues(snippet),
+                SQLiteDatabase.CONFLICT_REPLACE
+            )
+        }
+    }
+
+    private fun loadPinnedSnippets(db: SQLiteDatabase): List<PinnedSnippet> {
+        val result = ArrayList<PinnedSnippet>()
+        db.rawQuery(
+            "SELECT * FROM $TABLE_PINNED_SNIPPETS ORDER BY use_count DESC, updated_at_ms DESC",
+            null
+        ).use { c ->
+            val iId = c.getColumnIndexOrThrow("id")
+            val iTitle = c.getColumnIndexOrThrow("title")
+            val iBody = c.getColumnIndexOrThrow("body")
+            val iCreated = c.getColumnIndexOrThrow("created_at_ms")
+            val iUpdated = c.getColumnIndexOrThrow("updated_at_ms")
+            val iUseCount = c.getColumnIndexOrThrow("use_count")
+            while (c.moveToNext()) {
+                result.add(
+                    PinnedSnippet(
+                        id = c.getString(iId),
+                        title = c.getString(iTitle),
+                        body = c.getString(iBody),
+                        createdAtMs = c.getLong(iCreated),
+                        updatedAtMs = c.getLong(iUpdated),
+                        useCount = c.getInt(iUseCount)
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    private fun pinnedSnippetToContentValues(snippet: PinnedSnippet): ContentValues = ContentValues(6).apply {
+        put("id", snippet.id)
+        put("title", snippet.title)
+        put("body", snippet.body)
+        put("created_at_ms", snippet.createdAtMs)
+        put("updated_at_ms", snippet.updatedAtMs)
+        put("use_count", snippet.useCount)
     }
 
     private fun putMeta(db: SQLiteDatabase, key: String, value: String) {
@@ -1156,7 +1236,7 @@ class VelaLocalDatabase(
 
     companion object {
         const val DATABASE_NAME = "vela_messages.db"
-        const val DATABASE_VERSION = 2
+        const val DATABASE_VERSION = 3
 
         private const val TABLE_CONVERSATIONS = "conversations"
         private const val TABLE_MESSAGES = "messages"
@@ -1168,6 +1248,7 @@ class VelaLocalDatabase(
         private const val TABLE_WHITELIST = "whitelist"
         private const val TABLE_SCHEDULED_MESSAGES = "scheduled_messages"
         private const val TABLE_CLOUD_TARGETS = "cloud_backup_targets"
+        private const val TABLE_PINNED_SNIPPETS = "pinned_snippets"
         private const val TABLE_KV_META = "kv_meta"
 
         private const val META_SCHEMA_VERSION = "schema_version"

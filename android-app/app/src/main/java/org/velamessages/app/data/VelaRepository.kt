@@ -109,6 +109,9 @@ class VelaRepository(
     private val _cloudBackupTargets = MutableStateFlow<List<CloudBackupTarget>>(emptyList())
     val cloudBackupTargets: StateFlow<List<CloudBackupTarget>> = _cloudBackupTargets.asStateFlow()
 
+    private val _pinnedSnippets = MutableStateFlow<List<PinnedSnippet>>(emptyList())
+    val pinnedSnippets: StateFlow<List<PinnedSnippet>> = _pinnedSnippets.asStateFlow()
+
     private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var persistJob: Job? = null
 
@@ -160,7 +163,8 @@ class VelaRepository(
             spamRules = _spamRules.value,
             whitelist = _whitelist.value,
             scheduledMessages = _scheduledMessages.value,
-            cloudTargets = _cloudBackupTargets.value
+            cloudTargets = _cloudBackupTargets.value,
+            pinnedSnippets = _pinnedSnippets.value
         )
     }
 
@@ -329,6 +333,7 @@ class VelaRepository(
             if (loadedFromDb.whitelist.isNotEmpty()) _whitelist.value = loadedFromDb.whitelist
             _scheduledMessages.value = loadedFromDb.scheduledMessages
             _cloudBackupTargets.value = loadedFromDb.cloudTargets
+            _pinnedSnippets.value = loadedFromDb.pinnedSnippets
             loadedFromDb.messagesByConversation.values.flatten().forEach { m ->
                 synchronized(_dedupKeys) {
                     _dedupKeys.add(
@@ -1370,6 +1375,60 @@ class VelaRepository(
         }
     }
 
+    /** Creates or updates a user-saved reusable pinned message snippet. */
+    fun savePinnedSnippet(title: String, body: String, existingId: String? = null): PinnedSnippet {
+        val now = System.currentTimeMillis()
+        val cleanTitle = title.trim().ifBlank { body.trim().take(28) }.ifBlank { "Snippet" }
+        val cleanBody = body.trim()
+        val existing = existingId?.let { id -> _pinnedSnippets.value.firstOrNull { it.id == id } }
+        val saved = if (existing != null) {
+            existing.copy(title = cleanTitle, body = cleanBody, updatedAtMs = now)
+        } else {
+            PinnedSnippet(
+                title = cleanTitle,
+                body = cleanBody,
+                createdAtMs = now,
+                updatedAtMs = now,
+                useCount = 0
+            )
+        }
+        _pinnedSnippets.update { list ->
+            val next = if (existing != null) {
+                list.map { if (it.id == existing.id) saved else it }
+            } else {
+                listOf(saved) + list
+            }
+            next.sortedWith(compareByDescending<PinnedSnippet> { it.useCount }.thenByDescending { it.updatedAtMs })
+        }
+        localDb?.let { db ->
+            val snapshot = _pinnedSnippets.value
+            persistScope.launch { runCatching { db.savePinnedSnippets(snapshot) } }
+        }
+        return saved
+    }
+
+    /** Deletes a saved pinned snippet by [id]. */
+    fun deletePinnedSnippet(id: String) {
+        _pinnedSnippets.update { list -> list.filterNot { it.id == id } }
+        localDb?.let { db ->
+            val snapshot = _pinnedSnippets.value
+            persistScope.launch { runCatching { db.savePinnedSnippets(snapshot) } }
+        }
+    }
+
+    /** Increments usage counter for [id] so frequently reused snippets float to the top. */
+    fun markPinnedSnippetUsed(id: String) {
+        val now = System.currentTimeMillis()
+        _pinnedSnippets.update { list ->
+            list.map { if (it.id == id) it.copy(useCount = it.useCount + 1, updatedAtMs = now) else it }
+                .sortedWith(compareByDescending<PinnedSnippet> { it.useCount }.thenByDescending { it.updatedAtMs })
+        }
+        localDb?.let { db ->
+            val snapshot = _pinnedSnippets.value
+            persistScope.launch { runCatching { db.savePinnedSnippets(snapshot) } }
+        }
+    }
+
     fun exportPersistedSnapshot(): PersistedSnapshot = PersistedSnapshot(
         conversations = _conversations.value,
         messagesByConversation = _messagesByConversation.value,
@@ -1378,7 +1437,8 @@ class VelaRepository(
         spamRules = _spamRules.value,
         whitelist = _whitelist.value,
         scheduledMessages = _scheduledMessages.value,
-        cloudTargets = _cloudBackupTargets.value
+        cloudTargets = _cloudBackupTargets.value,
+        pinnedSnippets = _pinnedSnippets.value
     )
 
     fun restorePersistedSnapshot(snapshot: PersistedSnapshot) {
@@ -1390,6 +1450,7 @@ class VelaRepository(
         if (snapshot.whitelist.isNotEmpty()) _whitelist.value = snapshot.whitelist
         _scheduledMessages.value = snapshot.scheduledMessages
         if (snapshot.cloudTargets.isNotEmpty()) _cloudBackupTargets.value = snapshot.cloudTargets
+        if (snapshot.pinnedSnippets.isNotEmpty()) _pinnedSnippets.value = snapshot.pinnedSnippets
         _dedupKeys.clear()
         snapshot.messagesByConversation.values.flatten().forEach { m ->
             _dedupKeys.add(
@@ -2038,7 +2099,11 @@ class VelaRepository(
             blockScreenshots = p.getBoolean("block_screenshots", false),
             noAlertHoursEnabled = p.getBoolean("no_alert_hours_enabled", false),
             noAlertStartMinute = p.getInt("no_alert_start_minute", 22 * 60).coerceIn(0, 1439),
-            noAlertEndMinute = p.getInt("no_alert_end_minute", 7 * 60).coerceIn(0, 1439)
+            noAlertEndMinute = p.getInt("no_alert_end_minute", 7 * 60).coerceIn(0, 1439),
+            translateReceiveLang = p.getString("translate_receive_lang", "en").orEmpty().ifBlank { "en" },
+            translateSourceLang = p.getString("translate_source_lang", "en").orEmpty().ifBlank { "en" },
+            translateTargetLang = p.getString("translate_target_lang", "es").orEmpty().ifBlank { "es" },
+            customLibreTranslateUrl = p.getString("custom_libre_translate_url", "").orEmpty()
         )
     }
 
@@ -2077,6 +2142,10 @@ class VelaRepository(
             putBoolean("no_alert_hours_enabled", s.noAlertHoursEnabled)
             putInt("no_alert_start_minute", s.noAlertStartMinute.coerceIn(0, 1439))
             putInt("no_alert_end_minute", s.noAlertEndMinute.coerceIn(0, 1439))
+            putString("translate_receive_lang", s.translateReceiveLang)
+            putString("translate_source_lang", s.translateSourceLang)
+            putString("translate_target_lang", s.translateTargetLang)
+            putString("custom_libre_translate_url", s.customLibreTranslateUrl)
             apply()
         }
     }

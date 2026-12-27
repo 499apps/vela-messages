@@ -1,2 +1,2 @@
-b647f6adde8d7d0125fba78b78889f4d09ebd3021e85698ee2df3f5c06afd95a  vela-messages-v1.2.10-play.aab
-d35e1862526e358b01c9530405883f9d320179b588d4179afb294ed4292c30b1  vela-messages-v1.2.10-universal.apk
+5eda89230634fcf024896a28945450d5cfeb61c6c0d478691fc352a64b09bc08  vela-messages-v1.2.11-play.aab
+d81d8135337a1a71e7a512cc80e663aced0887a5fb9b79a1fb3071d3e23d2bd4  vela-messages-v1.2.11-universal.apk

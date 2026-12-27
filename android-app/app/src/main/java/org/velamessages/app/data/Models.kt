@@ -484,7 +484,11 @@ data class AppSettings(
     val blockScreenshots: Boolean = false,
     val noAlertHoursEnabled: Boolean = false,
     val noAlertStartMinute: Int = 22 * 60,
-    val noAlertEndMinute: Int = 7 * 60
+    val noAlertEndMinute: Int = 7 * 60,
+    val translateReceiveLang: String = "en",
+    val translateSourceLang: String = "en",
+    val translateTargetLang: String = "es",
+    val customLibreTranslateUrl: String = ""
 )
 
 enum class CloudBackupProvider(
@@ -512,6 +516,15 @@ data class CloudBackupTarget(
     val lastBackupFileName: String? = null,
     val lastBackupByteSize: Long = 0L,
     val lastError: String? = null
+)
+
+data class PinnedSnippet(
+    val id: String = "snip_${UUID.randomUUID().toString().take(8)}",
+    val title: String,
+    val body: String,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val useCount: Int = 0
 )
 
 data class DeviceContact(
