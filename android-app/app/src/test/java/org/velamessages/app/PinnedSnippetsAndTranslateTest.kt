@@ -91,8 +91,16 @@ class PinnedSnippetsAndTranslateTest {
         assertEquals("Hello friend", gtxParsed!!.first)
         assertEquals("es", gtxParsed.second)
 
-        val myMemJson = """{"responseData":{"translatedText":"Buenos días"}}"""
+        val myMemJson = """{"responseStatus":200,"responseData":{"translatedText":"Buenos días","detectedLanguage":"en"}}"""
         assertEquals("Buenos días", VelaTranslationService.parseMyMemoryResponse(myMemJson))
+
+        val myMemErrJson = """{"responseStatus":403,"responseData":{"translatedText":"PLEASE SELECT TWO DISTINCT LANGUAGES"}}"""
+        assertEquals(null, VelaTranslationService.parseMyMemoryResponse(myMemErrJson))
+
+        assertEquals("autodetect|en", VelaTranslationService.resolveMyMemoryLangPair("auto", "en"))
+        assertEquals("en|es", VelaTranslationService.resolveMyMemoryLangPair("en", "es"))
+        assertTrue(VelaTranslationService.HTTP_USER_AGENT.contains("Mozilla/5.0"))
+        assertTrue(!VelaTranslationService.HTTP_USER_AGENT.contains("Dalvik"))
 
         var calls = 0
         try {

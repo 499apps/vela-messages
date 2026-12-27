@@ -80,6 +80,8 @@ object VelaTranslationService {
     private const val MAX_CACHE_ENTRIES = 200
     private const val CONNECT_TIMEOUT_MS = 5_000
     private const val READ_TIMEOUT_MS = 7_000
+    internal const val HTTP_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     private val cache = object : LinkedHashMap<String, TranslationResult>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TranslationResult>?): Boolean =
@@ -145,12 +147,10 @@ object VelaTranslationService {
                 return@withContext res
             }
 
-            // 3. Fallback free keyless endpoint (requires explicit source language)
-            if (!sourceLang.equals("auto", ignoreCase = true)) {
-                tryMyMemory(clean, sourceLang, targetLang)?.let { res ->
-                    synchronized(cache) { cache[cacheKey] = res }
-                    return@withContext res
-                }
+            // 3. Fallback free keyless endpoint (supports "autodetect" for incoming messages)
+            tryMyMemory(clean, sourceLang, targetLang)?.let { res ->
+                synchronized(cache) { cache[cacheKey] = res }
+                return@withContext res
             }
 
             TranslationResult(
@@ -174,10 +174,28 @@ object VelaTranslationService {
         if (result.isEmpty()) null else result to detected
     }.getOrNull()
 
-    internal fun parseMyMemoryResponse(json: String): String? = runCatching {
+    internal fun resolveMyMemoryLangPair(sourceLang: String, targetLang: String): String {
+        val src = if (sourceLang.equals("auto", ignoreCase = true)) "autodetect" else sourceLang
+        return "$src|$targetLang"
+    }
+
+    internal fun parseMyMemoryResponse(json: String): String? = parseMyMemoryDetailed(json)?.first
+
+    internal fun parseMyMemoryDetailed(json: String): Pair<String, String?>? = runCatching {
         val root = JSONObject(json)
+        val status = root.optInt("responseStatus", 200)
         val responseData = root.optJSONObject("responseData") ?: return null
-        responseData.optString("translatedText", "").trim().takeIf { it.isNotEmpty() }
+        val translated = responseData.optString("translatedText", "").trim()
+        val detected = responseData.optString("detectedLanguage", "").takeIf { it.isNotBlank() && it != "null" }
+        if (translated.isEmpty()) return null
+        val upper = translated.uppercase()
+        if (status != 200 ||
+            upper.contains("PLEASE SELECT TWO DISTINCT LANGUAGES") ||
+            upper.contains("INVALID TARGET LANGUAGE")
+        ) {
+            return null
+        }
+        translated to detected
     }.getOrNull()
 
     private fun tryLibreTranslate(
@@ -193,6 +211,8 @@ object VelaTranslationService {
             readTimeout = READ_TIMEOUT_MS
             instanceFollowRedirects = false
             doOutput = true
+            setRequestProperty("User-Agent", HTTP_USER_AGENT)
+            setRequestProperty("Accept", "application/json")
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
         }
         try {
@@ -222,14 +242,28 @@ object VelaTranslationService {
         val q = URLEncoder.encode(text, "UTF-8")
         val sl = URLEncoder.encode(sourceLang, "UTF-8")
         val tl = URLEncoder.encode(targetLang, "UTF-8")
-        val url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=$sl&tl=$tl&dt=t&q=$q"
+        val usePost = text.length > 1200
+        val url = if (usePost) {
+            "https://translate.googleapis.com/translate_a/single?client=gtx&sl=$sl&tl=$tl&dt=t"
+        } else {
+            "https://translate.googleapis.com/translate_a/single?client=gtx&sl=$sl&tl=$tl&dt=t&q=$q"
+        }
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
+            requestMethod = if (usePost) "POST" else "GET"
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
             instanceFollowRedirects = false
+            setRequestProperty("User-Agent", HTTP_USER_AGENT)
+            setRequestProperty("Accept", "application/json,text/plain,*/*")
+            if (usePost) {
+                doOutput = true
+                setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+            }
         }
         try {
+            if (usePost) {
+                conn.outputStream.use { it.write("q=$q".toByteArray(StandardCharsets.UTF_8)) }
+            }
             if (conn.responseCode !in 200..299) return null
             val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
             val (translated, detected) = parseGtxResponse(body) ?: return null
@@ -245,21 +279,34 @@ object VelaTranslationService {
 
     private fun tryMyMemory(text: String, sourceLang: String, targetLang: String): TranslationResult? = runCatching {
         val q = URLEncoder.encode(text, "UTF-8")
-        val langPair = URLEncoder.encode("$sourceLang|$targetLang", "UTF-8")
+        val langPairRaw = resolveMyMemoryLangPair(sourceLang, targetLang)
+        val langPair = URLEncoder.encode(langPairRaw, "UTF-8")
         val url = "https://api.mymemory.translated.net/get?q=$q&langpair=$langPair"
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
             instanceFollowRedirects = false
+            setRequestProperty("User-Agent", HTTP_USER_AGENT)
+            setRequestProperty("Accept", "application/json")
         }
         try {
             if (conn.responseCode !in 200..299) return null
             val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
-            val translated = parseMyMemoryResponse(body) ?: return null
+            val root = JSONObject(body)
+            val status = root.optInt("responseStatus", 200)
+            val rawText = root.optJSONObject("responseData")?.optString("translatedText", "").orEmpty()
+            if (status == 403 && rawText.uppercase().contains("PLEASE SELECT TWO DISTINCT LANGUAGES")) {
+                return TranslationResult(
+                    translatedText = text,
+                    detectedSourceLang = targetLang,
+                    provider = "same-language"
+                )
+            }
+            val (translated, detected) = parseMyMemoryDetailed(body) ?: return null
             TranslationResult(
                 translatedText = translated,
-                detectedSourceLang = sourceLang,
+                detectedSourceLang = detected ?: sourceLang.takeIf { !it.equals("auto", ignoreCase = true) },
                 provider = "MyMemory"
             )
         } finally {

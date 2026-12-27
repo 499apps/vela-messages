@@ -15,3 +15,4 @@
 -keep class org.velamessages.app.platform.notifications.** { *; }
 -keep class org.velamessages.app.platform.lansync.** { *; }
 -keep class org.velamessages.app.platform.rcs.** { *; }
+-keep class org.velamessages.app.platform.translation.** { *; }
