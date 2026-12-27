@@ -173,6 +173,7 @@ fun InboxScreen(
 
     var selectedCategory by remember { mutableStateOf<InboxCategory?>(null) }
     var selectedFolderId by remember { mutableStateOf<String?>(null) }
+    var filterUnreadOnly by remember { mutableStateOf(false) }
     var activeBucket by remember { mutableStateOf(IndexBucket.CHATS) }
     var rotaryOpen by remember { mutableStateOf(false) }
     var bucketSearchText by remember { mutableStateOf("") }
@@ -288,12 +289,16 @@ fun InboxScreen(
         isDefaultSms = DefaultSmsRoleManager.isDefaultSmsApp(context)
     }
 
-    val filteredConversations = remember(allConversations, selectedCategory, selectedFolderId) {
-        repository.filterConversations(selectedCategory, selectedFolderId)
+    val filteredConversations = remember(allConversations, selectedCategory, selectedFolderId, filterUnreadOnly) {
+        repository.filterConversations(
+            category = selectedCategory,
+            folderId = selectedFolderId,
+            unreadOnly = filterUnreadOnly
+        )
     }
 
     val topConversationId = filteredConversations.firstOrNull()?.id
-    LaunchedEffect(selectedCategory, selectedFolderId) {
+    LaunchedEffect(selectedCategory, selectedFolderId, filterUnreadOnly) {
         inboxListState.scrollToItem(0)
     }
     LaunchedEffect(topConversationId, syncProgress.isRunning) {
@@ -1127,9 +1132,34 @@ fun InboxScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
-                        selected = selectedCategory == null && selectedFolderId == null,
-                        onClick = { selectedCategory = null; selectedFolderId = null },
+                        selected = selectedCategory == null && selectedFolderId == null && !filterUnreadOnly,
+                        onClick = {
+                            selectedCategory = null
+                            selectedFolderId = null
+                            filterUnreadOnly = false
+                        },
                         label = { Text("All") }
+                    )
+                    FilterChip(
+                        selected = filterUnreadOnly,
+                        onClick = { filterUnreadOnly = !filterUnreadOnly },
+                        modifier = Modifier.testTag("inbox_filter_unread_chip"),
+                        leadingIcon = if (unreadThreadsCount > 0 || filterUnreadOnly) {
+                            {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (filterUnreadOnly) MaterialTheme.colorScheme.onSecondaryContainer
+                                            else Color(0xFFA855F7)
+                                        )
+                                )
+                            }
+                        } else null,
+                        label = {
+                            Text(if (unreadThreadsCount > 0) "Unread ($unreadThreadsCount)" else "Unread")
+                        }
                     )
                     InboxCategory.entries.filter { it != InboxCategory.SPAM }.forEach { cat ->
                         FilterChip(
@@ -1157,51 +1187,88 @@ fun InboxScreen(
                 ) {
                     if (filteredConversations.isEmpty()) {
                         item(key = "empty_inbox") {
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 24.dp),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                                )
-                            ) {
-                                Column(
+                            if (filterUnreadOnly) {
+                                Card(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(20.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        .padding(horizontal = 16.dp, vertical = 24.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                                    )
                                 ) {
-                                    Text(
-                                        text = "Your inbox is 100% local & private",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = "No cloud servers, no ads, no tracking. Import your existing SMS history or start a new conversation.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Button(
-                                        enabled = !syncProgress.isRunning,
-                                        onClick = startHistoryImport,
-                                        modifier = Modifier.fillMaxWidth()
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(20.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        if (syncProgress.isRunning) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(16.dp),
-                                                strokeWidth = 2.dp
-                                            )
-                                            Spacer(Modifier.width(8.dp))
-                                            Text("Importing…", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                                        } else {
-                                            Text("Import SMS History", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            text = "All caught up!",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "No unread messages match this filter.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Button(
+                                            onClick = { filterUnreadOnly = false },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("inbox_clear_unread_filter_button")
+                                        ) {
+                                            Text("Show All Messages", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
-                                    OutlinedButton(
-                                        onClick = { showNewChatDialog = true },
-                                        modifier = Modifier.fillMaxWidth()
+                                }
+                            } else {
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 24.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                                    )
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(20.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        Text("Start New Message", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            text = "Your inbox is 100% local & private",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "No cloud servers, no ads, no tracking. Import your existing SMS history or start a new conversation.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Button(
+                                            enabled = !syncProgress.isRunning,
+                                            onClick = startHistoryImport,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            if (syncProgress.isRunning) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Text("Importing…", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                            } else {
+                                                Text("Import SMS History", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = { showNewChatDialog = true },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text("Start New Message", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                        }
                                     }
                                 }
                             }
@@ -1630,8 +1697,11 @@ private fun SwipeableConversationRow(
                     onClick = onClick,
                     onLongClick = onLongClick
                 ),
-            color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-            else MaterialTheme.colorScheme.surface
+            color = when {
+                isSelected -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                conversation.unreadCount > 0 -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
+                else -> MaterialTheme.colorScheme.surface
+            }
         ) {
             Row(
                 modifier = Modifier
@@ -1642,8 +1712,9 @@ private fun SwipeableConversationRow(
                 AvatarBadge(
                     title = conversation.title,
                     seed = conversation.id.hashCode(),
-                    size = if (compact) 40.dp else 46.dp,
-                    phoneNumber = if (!conversation.isGroup) conversation.participants.firstOrNull() else null
+                    size = if (compact) 46.dp else 52.dp,
+                    phoneNumber = if (!conversation.isGroup) conversation.participants.firstOrNull() else null,
+                    isUnread = conversation.unreadCount > 0
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -1658,7 +1729,7 @@ private fun SwipeableConversationRow(
                             Text(
                                 text = conversation.title,
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = if (conversation.unreadCount > 0) FontWeight.Bold else FontWeight.Medium,
+                                fontWeight = if (conversation.unreadCount > 0) FontWeight.ExtraBold else FontWeight.Medium,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)

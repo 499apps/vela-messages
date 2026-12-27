@@ -1,0 +1,4 @@
+Vela Messages v1.2.7 — Unread Filter & Dark-Mode Unread Banner:
+• Added an Unread filter chip with live count at the top of the inbox (plus an "All caught up!" empty state with quick reset).
+• Unread conversations now display a LinkedIn #HIRING-style curved "UNREAD" banner wrapped around the initials circle with a crisp violet rim.
+• Subtle row highlight and bold title weight make unread chats pop in dark mode.

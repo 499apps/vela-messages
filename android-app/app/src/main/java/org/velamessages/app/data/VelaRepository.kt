@@ -711,12 +711,14 @@ class VelaRepository(
     fun filterConversations(
         category: InboxCategory? = null,
         folderId: String? = null,
-        includeArchived: Boolean = false
+        includeArchived: Boolean = false,
+        unreadOnly: Boolean = false
     ): List<Conversation> {
         return _conversations.value
             .filter { it.deletedAtMs == null }
             .filter { if (includeArchived) true else !it.isArchived }
             .filter { it.category != InboxCategory.SPAM }
+            .filter { if (unreadOnly) it.unreadCount > 0 else true }
             .filter { conv ->
                 when {
                     folderId != null -> conv.folderIds.contains(folderId)
