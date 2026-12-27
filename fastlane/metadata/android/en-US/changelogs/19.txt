@@ -1,6 +1,6 @@
-Security Hardening Release (v1.2.5):
-- Cloud backups: Keystore-protected passphrase (never in WorkManager DB), VELABAK3 (600k PBKDF2-SHA256), GZIP/read bomb caps & plaintext cloud warning
-- Real Vault crypto: PBKDF2 600k + AES-256-GCM at rest, auto-lock on background & FLAG_SECURE screenshot blocking toggle
-- SSRF protection on opt-in link previews (saved contacts only, blocks private/loopback IPs, manual redirect check)
-- OTP clipboard marked EXTRA_IS_SENSITIVE + redacted toast; full backup exclusions
-- Rust LAN Sync: removed wildcard CORS, WS Origin check, pairing rate-limit lockout & 256-bit token; WebDAV HTTPS-only
+Security Hardening (v1.2.5):
+- Keystore-backed cloud backup passphrase (never in WorkManager DB), VELABAK3 (600k PBKDF2-SHA256) & GZIP/read bomb caps
+- Real Vault crypto (PBKDF2 600k + AES-256-GCM), auto-lock on background & FLAG_SECURE toggle
+- SSRF-safe link previews (saved contacts only, blocks private/loopback IPs, manual redirect checks)
+- OTP clipboard EXTRA_IS_SENSITIVE + full backup exclusions
+- Rust LAN Sync: no wildcard CORS, WS Origin check, lockout; WebDAV HTTPS-only
