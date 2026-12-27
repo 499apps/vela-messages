@@ -1,0 +1,4 @@
+Vela Messages v1.2.9 — 24/7 Alerts & Configurable No-Alert Hours:
+• Fixed overnight notification delivery: added CATEGORY_MESSAGE, explicit vibration/lights/sound defaults, and cold-wakeup hydration guard in SmsDeliverReceiver.
+• Added optional No-Alert Hours (Quiet Hours) setting in Settings (OFF by default so Vela alerts 24/7) with custom start/end time pickers, overnight wrap support, and 1-tap presets.
+• Added shortcut to Android Notification & DND Settings.

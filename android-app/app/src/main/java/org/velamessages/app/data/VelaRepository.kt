@@ -2035,7 +2035,10 @@ class VelaRepository(
             cloudBackupRetentionCount = p.getInt("cloud_backup_retention", 5),
             initialHistoryImportCompleted = p.getBoolean("initial_history_import_completed", false),
             initialImportPromptDismissed = p.getBoolean("initial_import_prompt_dismissed", false),
-            blockScreenshots = p.getBoolean("block_screenshots", false)
+            blockScreenshots = p.getBoolean("block_screenshots", false),
+            noAlertHoursEnabled = p.getBoolean("no_alert_hours_enabled", false),
+            noAlertStartMinute = p.getInt("no_alert_start_minute", 22 * 60).coerceIn(0, 1439),
+            noAlertEndMinute = p.getInt("no_alert_end_minute", 7 * 60).coerceIn(0, 1439)
         )
     }
 
@@ -2071,6 +2074,9 @@ class VelaRepository(
             putBoolean("initial_history_import_completed", s.initialHistoryImportCompleted)
             putBoolean("initial_import_prompt_dismissed", s.initialImportPromptDismissed)
             putBoolean("block_screenshots", s.blockScreenshots)
+            putBoolean("no_alert_hours_enabled", s.noAlertHoursEnabled)
+            putInt("no_alert_start_minute", s.noAlertStartMinute.coerceIn(0, 1439))
+            putInt("no_alert_end_minute", s.noAlertEndMinute.coerceIn(0, 1439))
             apply()
         }
     }

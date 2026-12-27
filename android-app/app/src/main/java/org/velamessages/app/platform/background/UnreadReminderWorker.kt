@@ -32,7 +32,8 @@ class UnreadReminderWorker(
                     conversationId = conv.id,
                     title = conv.title,
                     preview = conv.lastMessagePreview,
-                    isVaultLocked = conv.isVaultLocked
+                    isVaultLocked = conv.isVaultLocked,
+                    settings = repo.settings.value
                 )
             }
         }

@@ -87,7 +87,9 @@ class VelaApplication : Application() {
                 },
                 otpCode = null,
                 isVaultLocked = conv?.isVaultLocked == true,
-                redaction = redaction
+                redaction = redaction,
+                settings = repository.settings.value,
+                isMuted = conv?.isMuted == true
             )
         }
 

@@ -83,14 +83,17 @@ class MmsPushReceiver : BroadcastReceiver() {
         )
         if (result != null) {
             val (msg, _) = result
+            val conv = app.repository.conversations.value.firstOrNull { it.id == msg.conversationId }
             VelaNotificationManager.showIncomingNotification(
                 context = context,
                 conversationId = msg.conversationId,
-                senderTitle = sender,
+                senderTitle = conv?.title ?: sender,
                 body = body,
                 otpCode = null,
-                isVaultLocked = false,
-                redaction = app.repository.settings.value.lockScreenRedaction
+                isVaultLocked = conv?.isVaultLocked == true,
+                redaction = app.repository.settings.value.lockScreenRedaction,
+                settings = app.repository.settings.value,
+                isMuted = conv?.isMuted == true
             )
         }
     }

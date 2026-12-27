@@ -89,7 +89,9 @@ class MmsDownloadedReceiver : BroadcastReceiver() {
                     body = summaryBody,
                     otpCode = otp?.code,
                     isVaultLocked = conv?.isVaultLocked == true,
-                    redaction = redaction
+                    redaction = redaction,
+                    settings = repo.settings.value,
+                    isMuted = conv?.isMuted == true
                 )
             }
         } finally {

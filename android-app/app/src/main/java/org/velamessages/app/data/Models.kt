@@ -481,7 +481,10 @@ data class AppSettings(
     val cloudBackupRetentionCount: Int = 5,
     val initialHistoryImportCompleted: Boolean = false,
     val initialImportPromptDismissed: Boolean = false,
-    val blockScreenshots: Boolean = false
+    val blockScreenshots: Boolean = false,
+    val noAlertHoursEnabled: Boolean = false,
+    val noAlertStartMinute: Int = 22 * 60,
+    val noAlertEndMinute: Int = 7 * 60
 )
 
 enum class CloudBackupProvider(

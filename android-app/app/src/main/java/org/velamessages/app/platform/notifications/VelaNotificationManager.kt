@@ -17,7 +17,10 @@ import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import org.velamessages.app.MainActivity
 import org.velamessages.app.R
+import org.velamessages.app.data.AppSettings
 import org.velamessages.app.data.LockScreenRedaction
+import java.util.Calendar
+import java.util.Locale
 
 object VelaNotificationManager {
 
@@ -41,6 +44,9 @@ object VelaNotificationManager {
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = context.getString(R.string.channel_messages_desc)
+                enableVibration(true)
+                enableLights(true)
+                setShowBadge(true)
             },
             NotificationChannel(
                 CHANNEL_OTP,
@@ -49,6 +55,8 @@ object VelaNotificationManager {
             ).apply {
                 description = context.getString(R.string.channel_otp_desc)
                 enableVibration(true)
+                enableLights(true)
+                setShowBadge(true)
             },
             NotificationChannel(
                 CHANNEL_REMINDERS,
@@ -88,6 +96,56 @@ object VelaNotificationManager {
         manager.createNotificationChannel(channel)
     }
 
+    /**
+     * Returns true ONLY when the user explicitly enabled No-Alert Hours (off by default so Vela
+     * alerts at all hours 24/7) and [minuteOfDay] (`0..1439`) falls inside the quiet window.
+     */
+    fun isWithinNoAlertHours(settings: AppSettings, minuteOfDay: Int): Boolean {
+        if (!settings.noAlertHoursEnabled) return false
+        val start = ((settings.noAlertStartMinute % 1440) + 1440) % 1440
+        val end = ((settings.noAlertEndMinute % 1440) + 1440) % 1440
+        if (start == end) return false
+        val minute = ((minuteOfDay % 1440) + 1440) % 1440
+        return if (start < end) {
+            minute in start until end
+        } else {
+            minute >= start || minute < end
+        }
+    }
+
+    fun isWithinNoAlertHoursAt(
+        settings: AppSettings,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (!settings.noAlertHoursEnabled) return false
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
+        val minuteOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        return isWithinNoAlertHours(settings, minuteOfDay)
+    }
+
+    fun shouldSuppressAlert(
+        settings: AppSettings?,
+        isMuted: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (isMuted) return true
+        if (settings != null && isWithinNoAlertHoursAt(settings, nowMs)) return true
+        return false
+    }
+
+    fun formatMinuteOfDay(minuteOfDay: Int): String {
+        val normalized = ((minuteOfDay % 1440) + 1440) % 1440
+        val hour24 = normalized / 60
+        val minute = normalized % 60
+        val amPm = if (hour24 < 12) "AM" else "PM"
+        val hour12 = when {
+            hour24 == 0 -> 12
+            hour24 > 12 -> hour24 - 12
+            else -> hour24
+        }
+        return String.format(Locale.US, "%d:%02d %s", hour12, minute, amPm)
+    }
+
     fun showIncomingNotification(
         context: Context,
         conversationId: String,
@@ -95,8 +153,12 @@ object VelaNotificationManager {
         body: String,
         otpCode: String?,
         isVaultLocked: Boolean,
-        redaction: LockScreenRedaction
+        redaction: LockScreenRedaction,
+        settings: AppSettings? = null,
+        isMuted: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
     ) {
+        if (shouldSuppressAlert(settings, isMuted = isMuted, nowMs = nowMs)) return
         if (!canPostNotifications(context)) return
         ensureChannels(context)
 
@@ -128,6 +190,8 @@ object VelaNotificationManager {
             .setContentText(displayBody)
             .setContentIntent(openIntent)
             .setAutoCancel(true)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setVisibility(visibility)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
 
@@ -223,8 +287,11 @@ object VelaNotificationManager {
         conversationId: String,
         title: String,
         preview: String,
-        isVaultLocked: Boolean
+        isVaultLocked: Boolean,
+        settings: AppSettings? = null,
+        nowMs: Long = System.currentTimeMillis()
     ) {
+        if (shouldSuppressAlert(settings, isMuted = false, nowMs = nowMs)) return
         if (!canPostNotifications(context)) return
         ensureChannels(context)
         val notifId = ("rem_$conversationId").hashCode()
@@ -232,6 +299,7 @@ object VelaNotificationManager {
             .setSmallIcon(android.R.drawable.sym_action_chat)
             .setContentTitle("Unread: ${if (isVaultLocked) "Locked chat" else title}")
             .setContentText(if (isVaultLocked) "Open Vault to view" else preview)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
         NotificationManagerCompat.from(context).notify(notifId, builder.build())

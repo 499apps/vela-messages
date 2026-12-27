@@ -1,9 +1,12 @@
 package org.velamessages.app.ui.screens
 
+import android.app.TimePickerDialog
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
+import androidx.core.app.NotificationManagerCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -62,6 +65,7 @@ import org.velamessages.app.data.LockScreenRedaction
 import org.velamessages.app.data.SwipeAction
 import org.velamessages.app.data.ThemeMode
 import org.velamessages.app.data.VelaRepository
+import org.velamessages.app.platform.notifications.VelaNotificationManager
 import org.velamessages.app.platform.telephony.TelephonySyncWorker
 import org.velamessages.app.ui.components.FeedbackFormDialog
 
@@ -285,6 +289,141 @@ fun SettingsScreen(
                             )
                         }
                     }
+                }
+            }
+
+            // Notifications & No-Alert Hours (Quiet Hours)
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Notifications & Alert Hours", fontWeight = FontWeight.Bold)
+                    val sysNotifsEnabled = remember(context) {
+                        runCatching { NotificationManagerCompat.from(context).areNotificationsEnabled() }
+                            .getOrDefault(true)
+                    }
+                    if (!sysNotifsEnabled) {
+                        Text(
+                            text = "System notifications are currently blocked for Vela in Android Settings.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    ToggleRow(
+                        label = "No-Alert Hours (Quiet Hours)",
+                        subtitle = if (settings.noAlertHoursEnabled) {
+                            "Silences message alerts from ${VelaNotificationManager.formatMinuteOfDay(settings.noAlertStartMinute)} to ${VelaNotificationManager.formatMinuteOfDay(settings.noAlertEndMinute)}"
+                        } else {
+                            "Off — alerts enabled at all hours (24/7)"
+                        },
+                        checked = settings.noAlertHoursEnabled,
+                        onToggle = { enabled ->
+                            repository.updateSettings { s -> s.copy(noAlertHoursEnabled = enabled) }
+                        },
+                        modifier = Modifier.testTag("settings_toggle_no_alert_hours")
+                    )
+                    if (settings.noAlertHoursEnabled) {
+                        OutlinedButton(
+                            onClick = {
+                                val startH = settings.noAlertStartMinute / 60
+                                val startM = settings.noAlertStartMinute % 60
+                                TimePickerDialog(
+                                    context,
+                                    { _, h, m ->
+                                        repository.updateSettings { s -> s.copy(noAlertStartMinute = h * 60 + m) }
+                                    },
+                                    startH,
+                                    startM,
+                                    false
+                                ).show()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_no_alert_start_button")
+                        ) {
+                            Text(
+                                "Start Quiet Time: ${VelaNotificationManager.formatMinuteOfDay(settings.noAlertStartMinute)}",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val endH = settings.noAlertEndMinute / 60
+                                val endM = settings.noAlertEndMinute % 60
+                                TimePickerDialog(
+                                    context,
+                                    { _, h, m ->
+                                        repository.updateSettings { s -> s.copy(noAlertEndMinute = h * 60 + m) }
+                                    },
+                                    endH,
+                                    endM,
+                                    false
+                                ).show()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_no_alert_end_button")
+                        ) {
+                            Text(
+                                "End Quiet Time: ${VelaNotificationManager.formatMinuteOfDay(settings.noAlertEndMinute)}",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text("Quick Quiet Presets", style = MaterialTheme.typography.labelMedium)
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                Triple("10:00 PM – 7:00 AM", 22 * 60 to 7 * 60, "settings_no_alert_preset_22_7"),
+                                Triple("11:00 PM – 6:00 AM", 23 * 60 to 6 * 60, "settings_no_alert_preset_23_6"),
+                                Triple("12:00 AM – 8:00 AM", 0 to 8 * 60, "settings_no_alert_preset_0_8")
+                            ).forEach { (label, range, tag) ->
+                                StackedOptionButton(
+                                    label = label,
+                                    selected = settings.noAlertStartMinute == range.first &&
+                                        settings.noAlertEndMinute == range.second,
+                                    onClick = {
+                                        repository.updateSettings { s ->
+                                            s.copy(
+                                                noAlertStartMinute = range.first,
+                                                noAlertEndMinute = range.second
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.testTag(tag)
+                                )
+                            }
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            }
+                            runCatching { context.startActivity(intent) }.onFailure {
+                                Toast.makeText(context, "Unable to open system notification settings", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_system_notifications_button")
+                    ) {
+                        Text(
+                            "Android Notification & DND Settings",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = "Tip: Android Bedtime Mode / Do Not Disturb can still silence apps overnight unless Vela Messages is allowed in your phone's DND exceptions.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 

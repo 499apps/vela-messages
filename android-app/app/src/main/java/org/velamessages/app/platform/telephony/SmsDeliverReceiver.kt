@@ -6,6 +6,12 @@ import android.content.Context
 import android.content.Intent
 import android.provider.Telephony
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.velamessages.app.VelaApplication
 import org.velamessages.app.data.MessageTransport
 import org.velamessages.app.platform.notifications.VelaNotificationManager
@@ -48,6 +54,31 @@ class SmsDeliverReceiver : BroadcastReceiver() {
         }
 
         val app = context.applicationContext as? VelaApplication ?: return
+        if (app.repository.isHydrating.value) {
+            val pendingResult = goAsync()
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                try {
+                    withTimeoutOrNull(3_000L) {
+                        app.repository.isHydrating.first { !it }
+                    }
+                    ingestAndNotify(context, app, grouped, receivedAtMs, subId, simSlot)
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+        } else {
+            ingestAndNotify(context, app, grouped, receivedAtMs, subId, simSlot)
+        }
+    }
+
+    private fun ingestAndNotify(
+        context: Context,
+        app: VelaApplication,
+        grouped: Map<String, Pair<Long, StringBuilder>>,
+        receivedAtMs: Long,
+        subId: Int?,
+        simSlot: Int?
+    ) {
         val repo = app.repository
         val isDefault = DefaultSmsRoleManager.isDefaultSmsApp(context)
 
@@ -99,7 +130,9 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                     body = body,
                     otpCode = otp?.code,
                     isVaultLocked = conv?.isVaultLocked == true,
-                    redaction = redaction
+                    redaction = redaction,
+                    settings = repo.settings.value,
+                    isMuted = conv?.isMuted == true
                 )
             }
         }
