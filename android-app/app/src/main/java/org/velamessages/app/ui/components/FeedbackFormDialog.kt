@@ -276,6 +276,7 @@ fun FeedbackFormDialog(
                     label = { Text("Short title") },
                     placeholder = { Text("e.g., Faster scroll in large threads") },
                     singleLine = true,
+                    keyboardOptions = EnglishTextFormatting.sentenceKeyboardOptions,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("feedback_title_input")
@@ -288,6 +289,7 @@ fun FeedbackFormDialog(
                     placeholder = { Text("Describe the feature, slowdown, or improvement…") },
                     minLines = 3,
                     maxLines = 6,
+                    keyboardOptions = EnglishTextFormatting.sentenceKeyboardOptions,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("feedback_details_input")

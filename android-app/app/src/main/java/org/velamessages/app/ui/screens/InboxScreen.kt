@@ -132,6 +132,7 @@ import org.velamessages.app.platform.telephony.TelephonySyncWorker
 import org.velamessages.app.ui.components.AvatarBadge
 import org.velamessages.app.ui.components.EntityMediaCarouselRow
 import org.velamessages.app.ui.components.EntityPreviewBanner
+import org.velamessages.app.ui.components.EnglishTextFormatting
 import org.velamessages.app.ui.components.EntityQuickPreviewModal
 import org.velamessages.app.ui.components.NewChatContactDialog
 import org.velamessages.app.ui.components.RotarySelectorOverlay
@@ -1396,7 +1397,8 @@ fun InboxScreen(
                     value = folderName,
                     onValueChange = { folderName = it },
                     label = { Text("Folder name") },
-                    singleLine = true
+                    singleLine = true,
+                    keyboardOptions = EnglishTextFormatting.wordsKeyboardOptions
                 )
             },
             confirmButton = {

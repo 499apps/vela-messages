@@ -247,6 +247,7 @@ fun NewChatContactDialog(
                             Icon(Icons.Filled.Group, contentDescription = null)
                         },
                         singleLine = true,
+                        keyboardOptions = EnglishTextFormatting.wordsKeyboardOptions,
                         shape = RoundedCornerShape(14.dp)
                     )
                 }

@@ -172,6 +172,8 @@ import org.velamessages.app.ui.components.ForwardOrSharePickerDialog
 import org.velamessages.app.ui.components.MediaAttachSheet
 import org.velamessages.app.ui.components.MediaCarouselRow
 import org.velamessages.app.ui.components.ReactionPickerSheet
+import org.velamessages.app.ui.components.EnglishSentenceInputTransformation
+import org.velamessages.app.ui.components.EnglishTextFormatting
 import org.velamessages.app.ui.components.RotarySelectorOverlay
 import org.velamessages.app.ui.components.ScreenEffectKind
 import org.velamessages.app.ui.components.ScreenEffectsOverlay
@@ -1169,6 +1171,8 @@ fun ThreadScreen(
                                 BasicTextField(
                                     state = draftState,
                                     lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
+                                    keyboardOptions = EnglishTextFormatting.sentenceKeyboardOptions,
+                                    inputTransformation = EnglishSentenceInputTransformation,
                                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                                         color = MaterialTheme.colorScheme.onSurface
                                     ),

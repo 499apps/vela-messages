@@ -1,0 +1,4 @@
+Vela Messages v1.2.10 — English Auto-Capitalization:
+• Message composer now enables native Android sentence capitalization (KeyboardCapitalization.Sentences + autocorrect) and enforces English capitalization live.
+• Automatically capitalizes the start of a message, the first letter after . / ! / ? + space or a newline, and standalone pronoun "I" (I'm, I'll, etc.).
+• Safely preserves URLs, emails, decimals, and common abbreviations (Dr., Mr., e.g., etc.).
