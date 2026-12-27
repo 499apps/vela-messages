@@ -142,9 +142,8 @@ import org.velamessages.app.ui.components.isRealLocalUri
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.OutlinedButton
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
+import org.velamessages.app.platform.security.VelaClipboard
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -237,9 +236,10 @@ fun InboxScreen(
     }
 
     val copyToClipboard: (String) -> Unit = { text ->
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("Vela", text))
-        Toast.makeText(context, "Copied: ${text.take(36)}", Toast.LENGTH_SHORT).show()
+        VelaClipboard.copyText(context, text)
+    }
+    val copySensitiveToClipboard: (String) -> Unit = { text ->
+        VelaClipboard.copyText(context, text, label = "OTP Code", isSensitive = true)
     }
 
     val launchExternalEntityAction: (IndexedEntity) -> Unit = { entity ->
@@ -1081,7 +1081,10 @@ fun InboxScreen(
                                 IndexedEntityCard(
                                     entity = entity,
                                     folderPreviews = folderPreviews,
-                                    onCopy = copyToClipboard,
+                                    onCopy = { value ->
+                                        if (entity.bucket == IndexBucket.CODES) copySensitiveToClipboard(value)
+                                        else copyToClipboard(value)
+                                    },
                                     onQuickPreview = { previewTargetEntity = entity },
                                     onOpenEntity = {
                                         when (entity.bucket) {
@@ -1345,7 +1348,10 @@ fun InboxScreen(
         entity = previewTargetEntity,
         folderPreviews = modalFolderPreviews,
         onDismiss = { previewTargetEntity = null },
-        onCopy = copyToClipboard,
+        onCopy = { value ->
+            if (previewTargetEntity?.bucket == IndexBucket.CODES) copySensitiveToClipboard(value)
+            else copyToClipboard(value)
+        },
         onOpenInChat = { targetId ->
             val current = previewTargetEntity
             if (current?.bucket == IndexBucket.FOLDERS) {

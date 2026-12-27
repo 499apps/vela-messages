@@ -211,11 +211,80 @@ class VelaLocalDatabase(
             )
             """.trimIndent()
         )
+        ensureFtsTable(db)
+    }
+
+    private fun ensureFtsTable(db: SQLiteDatabase) {
+        runCatching {
+            db.execSQL(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS $TABLE_MESSAGES_FTS USING fts4(message_id, conversation_id, body, notindexed=message_id, notindexed=conversation_id, tokenize=unicode61)"
+            )
+        }
+    }
+
+    private fun rebuildFtsFromMessages(db: SQLiteDatabase) {
+        runCatching {
+            db.execSQL("DELETE FROM $TABLE_MESSAGES_FTS")
+            db.execSQL(
+                """
+                INSERT INTO $TABLE_MESSAGES_FTS(message_id, conversation_id, body)
+                SELECT id, conversation_id, body FROM $TABLE_MESSAGES
+                WHERE is_vault_encrypted = 0 AND deleted_at_ms IS NULL AND body NOT LIKE 'velavault:v2:%' AND body != ''
+                """.trimIndent()
+            )
+        }
+    }
+
+    private fun syncMessageFts(db: SQLiteDatabase, conversationId: String, msg: Message) {
+        runCatching {
+            db.delete(TABLE_MESSAGES_FTS, "message_id = ?", arrayOf(msg.id))
+            if (!msg.isVaultEncrypted &&
+                msg.deletedAtMs == null &&
+                !msg.body.startsWith("velavault:v2:") &&
+                msg.body.isNotBlank()
+            ) {
+                val values = ContentValues(3).apply {
+                    put("message_id", msg.id)
+                    put("conversation_id", conversationId)
+                    put("body", msg.body)
+                }
+                db.insert(TABLE_MESSAGES_FTS, null, values)
+            }
+        }
+    }
+
+    private fun deleteMessagesFts(db: SQLiteDatabase, messageIds: Collection<String>) {
+        if (messageIds.isEmpty()) return
+        runCatching {
+            db.compileStatement("DELETE FROM $TABLE_MESSAGES_FTS WHERE message_id = ?").use { stmt ->
+                for (id in messageIds) {
+                    stmt.clearBindings()
+                    stmt.bindString(1, id)
+                    stmt.executeUpdateDelete()
+                }
+            }
+        }
+    }
+
+    private fun deleteConversationsFts(db: SQLiteDatabase, conversationIds: Collection<String>) {
+        if (conversationIds.isEmpty()) return
+        runCatching {
+            db.compileStatement("DELETE FROM $TABLE_MESSAGES_FTS WHERE conversation_id = ?").use { stmt ->
+                for (id in conversationIds) {
+                    stmt.clearBindings()
+                    stmt.bindString(1, id)
+                    stmt.executeUpdateDelete()
+                }
+            }
+        }
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < newVersion) {
             onCreate(db)
+            if (oldVersion < 2) {
+                rebuildFtsFromMessages(db)
+            }
         }
     }
 
@@ -284,6 +353,7 @@ class VelaLocalDatabase(
                     }
                 }
             }
+            rebuildFtsFromMessages(db)
 
             for (folder in snapshot.folders) {
                 db.insertWithOnConflict(
@@ -372,6 +442,7 @@ class VelaLocalDatabase(
                     stmt.executeUpdateDelete()
                 }
             }
+            deleteMessagesFts(db, messageIds)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -391,6 +462,7 @@ class VelaLocalDatabase(
                     stmt.executeUpdateDelete()
                 }
             }
+            deleteConversationsFts(db, conversationIds)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -418,6 +490,7 @@ class VelaLocalDatabase(
                         for (msg in msgs) {
                             bindMessage(stmt, convId, msg)
                             stmt.executeInsert()
+                            syncMessageFts(db, convId, msg)
                         }
                     }
                 }
@@ -554,6 +627,7 @@ class VelaLocalDatabase(
                 for (msg in messages) {
                     bindMessage(stmt, conversationId, msg)
                     stmt.executeInsert()
+                    syncMessageFts(db, conversationId, msg)
                 }
             }
             db.setTransactionSuccessful()
@@ -663,68 +737,137 @@ class VelaLocalDatabase(
         return result
     }
 
+    /**
+     * Searches non-vault message bodies using Android-native SQLite FTS4 prefix matching.
+     * Lowercases alphanumeric tokens so uppercase `AND`/`OR`/`NOT`/`NEAR` cannot act as operators.
+     * Returns `null` when FTS4 is unavailable, the query has no alphanumeric tokens,
+     * or a query error occurs, allowing callers to fall back gracefully.
+     */
+    fun searchMessageIdsFts(
+        query: String,
+        conversationId: String? = null,
+        limit: Int = 250
+    ): Set<String>? {
+        val tokens = FTS_TOKEN_REGEX.findAll(query).map { it.value.lowercase() }.toList()
+        if (tokens.isEmpty() || limit <= 0) return null
+        val matchExpr = tokens.joinToString(" ") { "$it*" }
+        return runCatching {
+            val ids = LinkedHashSet<String>()
+            val sql = if (conversationId != null) {
+                "SELECT message_id FROM $TABLE_MESSAGES_FTS WHERE body MATCH ? AND conversation_id = ? LIMIT ?"
+            } else {
+                "SELECT message_id FROM $TABLE_MESSAGES_FTS WHERE body MATCH ? LIMIT ?"
+            }
+            val args = if (conversationId != null) {
+                arrayOf(matchExpr, conversationId, limit.toString())
+            } else {
+                arrayOf(matchExpr, limit.toString())
+            }
+            readableDatabase.rawQuery(sql, args).use { c ->
+                while (c.moveToNext()) {
+                    ids.add(c.getString(0))
+                }
+            }
+            ids
+        }.getOrNull()
+    }
+
+    /**
+     * Loads a chronological page of messages for [conversationId], fetching the latest [limit]
+     * rows strictly older than [beforeReceivedAtMs] when supplied.
+     */
+    fun loadMessagesForConversationPaged(
+        conversationId: String,
+        limit: Int = 80,
+        beforeReceivedAtMs: Long? = null
+    ): List<Message> {
+        if (limit <= 0) return emptyList()
+        val sql = if (beforeReceivedAtMs != null) {
+            "SELECT * FROM $TABLE_MESSAGES WHERE conversation_id = ? AND received_at_ms < ? ORDER BY received_at_ms DESC, sent_at_ms DESC LIMIT ?"
+        } else {
+            "SELECT * FROM $TABLE_MESSAGES WHERE conversation_id = ? ORDER BY received_at_ms DESC, sent_at_ms DESC LIMIT ?"
+        }
+        val args = if (beforeReceivedAtMs != null) {
+            arrayOf(conversationId, beforeReceivedAtMs.toString(), limit.toString())
+        } else {
+            arrayOf(conversationId, limit.toString())
+        }
+        val pageDesc = ArrayList<Message>()
+        readableDatabase.rawQuery(sql, args).use { c ->
+            val cols = MessageColumnIndices(c)
+            while (c.moveToNext()) {
+                pageDesc.add(cursorToMessage(c, cols))
+            }
+        }
+        return pageDesc.asReversed()
+    }
+
+    private class MessageColumnIndices(c: Cursor) {
+        val iId = c.getColumnIndexOrThrow("id")
+        val iConvId = c.getColumnIndexOrThrow("conversation_id")
+        val iAndroidMsgId = c.getColumnIndexOrThrow("android_msg_id")
+        val iRcsMsgId = c.getColumnIndexOrThrow("rcs_message_id")
+        val iSender = c.getColumnIndexOrThrow("sender_address")
+        val iRecipients = c.getColumnIndexOrThrow("recipient_addresses_json")
+        val iBody = c.getColumnIndexOrThrow("body")
+        val iDirection = c.getColumnIndexOrThrow("direction")
+        val iStatus = c.getColumnIndexOrThrow("status")
+        val iTransport = c.getColumnIndexOrThrow("transport")
+        val iSentAt = c.getColumnIndexOrThrow("sent_at_ms")
+        val iReceivedAt = c.getColumnIndexOrThrow("received_at_ms")
+        val iSimSubId = c.getColumnIndexOrThrow("sim_subscription_id")
+        val iSimSlot = c.getColumnIndexOrThrow("sim_slot")
+        val iIsRead = c.getColumnIndexOrThrow("is_read")
+        val iIsStarred = c.getColumnIndexOrThrow("is_starred")
+        val iIsVaultEnc = c.getColumnIndexOrThrow("is_vault_encrypted")
+        val iEditedAt = c.getColumnIndexOrThrow("edited_at_ms")
+        val iReplyTo = c.getColumnIndexOrThrow("reply_to_message_id")
+        val iDeletedAt = c.getColumnIndexOrThrow("deleted_at_ms")
+        val iDedupKey = c.getColumnIndexOrThrow("dedup_key")
+        val iAttachments = c.getColumnIndexOrThrow("attachments_json")
+        val iReactions = c.getColumnIndexOrThrow("reactions_json")
+        val iErrorMsg = c.getColumnIndexOrThrow("error_message")
+    }
+
+    private fun cursorToMessage(c: Cursor, cols: MessageColumnIndices): Message = Message(
+        id = c.getString(cols.iId),
+        conversationId = c.getString(cols.iConvId),
+        androidMsgId = c.getLongOrNull(cols.iAndroidMsgId),
+        rcsMessageId = c.getStringOrNull(cols.iRcsMsgId),
+        senderAddress = c.getString(cols.iSender),
+        recipientAddresses = jsonToStringList(c.getString(cols.iRecipients)),
+        body = c.getString(cols.iBody),
+        direction = enumOrDefault(c.getString(cols.iDirection), MessageDirection.INCOMING),
+        status = enumOrDefault(c.getString(cols.iStatus), MessageStatus.DELIVERED),
+        transport = enumOrDefault(c.getString(cols.iTransport), MessageTransport.SMS),
+        timestamps = TimestampInfo(
+            sentAtMs = c.getLong(cols.iSentAt),
+            receivedAtMs = c.getLong(cols.iReceivedAt)
+        ),
+        simSubscriptionId = c.getIntOrNull(cols.iSimSubId),
+        simSlot = c.getIntOrNull(cols.iSimSlot),
+        isRead = c.getInt(cols.iIsRead) != 0,
+        isStarred = c.getInt(cols.iIsStarred) != 0,
+        isVaultEncrypted = c.getInt(cols.iIsVaultEnc) != 0,
+        editedAtMs = c.getLongOrNull(cols.iEditedAt),
+        replyToMessageId = c.getStringOrNull(cols.iReplyTo),
+        deletedAtMs = c.getLongOrNull(cols.iDeletedAt),
+        dedupKey = c.getString(cols.iDedupKey),
+        attachments = jsonToAttachments(c.getString(cols.iAttachments)),
+        reactions = jsonToReactions(c.getString(cols.iReactions)),
+        errorMessage = c.getStringOrNull(cols.iErrorMsg)
+    )
+
     private fun loadMessagesByConversation(db: SQLiteDatabase): Map<String, List<Message>> {
         val grouped = LinkedHashMap<String, MutableList<Message>>()
         db.rawQuery(
             "SELECT * FROM $TABLE_MESSAGES ORDER BY conversation_id ASC, received_at_ms ASC, sent_at_ms ASC",
             null
         ).use { c ->
-            val iId = c.getColumnIndexOrThrow("id")
-            val iConvId = c.getColumnIndexOrThrow("conversation_id")
-            val iAndroidMsgId = c.getColumnIndexOrThrow("android_msg_id")
-            val iRcsMsgId = c.getColumnIndexOrThrow("rcs_message_id")
-            val iSender = c.getColumnIndexOrThrow("sender_address")
-            val iRecipients = c.getColumnIndexOrThrow("recipient_addresses_json")
-            val iBody = c.getColumnIndexOrThrow("body")
-            val iDirection = c.getColumnIndexOrThrow("direction")
-            val iStatus = c.getColumnIndexOrThrow("status")
-            val iTransport = c.getColumnIndexOrThrow("transport")
-            val iSentAt = c.getColumnIndexOrThrow("sent_at_ms")
-            val iReceivedAt = c.getColumnIndexOrThrow("received_at_ms")
-            val iSimSubId = c.getColumnIndexOrThrow("sim_subscription_id")
-            val iSimSlot = c.getColumnIndexOrThrow("sim_slot")
-            val iIsRead = c.getColumnIndexOrThrow("is_read")
-            val iIsStarred = c.getColumnIndexOrThrow("is_starred")
-            val iIsVaultEnc = c.getColumnIndexOrThrow("is_vault_encrypted")
-            val iEditedAt = c.getColumnIndexOrThrow("edited_at_ms")
-            val iReplyTo = c.getColumnIndexOrThrow("reply_to_message_id")
-            val iDeletedAt = c.getColumnIndexOrThrow("deleted_at_ms")
-            val iDedupKey = c.getColumnIndexOrThrow("dedup_key")
-            val iAttachments = c.getColumnIndexOrThrow("attachments_json")
-            val iReactions = c.getColumnIndexOrThrow("reactions_json")
-            val iErrorMsg = c.getColumnIndexOrThrow("error_message")
-
+            val cols = MessageColumnIndices(c)
             while (c.moveToNext()) {
-                val convId = c.getString(iConvId)
-                val msg = Message(
-                    id = c.getString(iId),
-                    conversationId = convId,
-                    androidMsgId = c.getLongOrNull(iAndroidMsgId),
-                    rcsMessageId = c.getStringOrNull(iRcsMsgId),
-                    senderAddress = c.getString(iSender),
-                    recipientAddresses = jsonToStringList(c.getString(iRecipients)),
-                    body = c.getString(iBody),
-                    direction = enumOrDefault(c.getString(iDirection), MessageDirection.INCOMING),
-                    status = enumOrDefault(c.getString(iStatus), MessageStatus.DELIVERED),
-                    transport = enumOrDefault(c.getString(iTransport), MessageTransport.SMS),
-                    timestamps = TimestampInfo(
-                        sentAtMs = c.getLong(iSentAt),
-                        receivedAtMs = c.getLong(iReceivedAt)
-                    ),
-                    simSubscriptionId = c.getIntOrNull(iSimSubId),
-                    simSlot = c.getIntOrNull(iSimSlot),
-                    isRead = c.getInt(iIsRead) != 0,
-                    isStarred = c.getInt(iIsStarred) != 0,
-                    isVaultEncrypted = c.getInt(iIsVaultEnc) != 0,
-                    editedAtMs = c.getLongOrNull(iEditedAt),
-                    replyToMessageId = c.getStringOrNull(iReplyTo),
-                    deletedAtMs = c.getLongOrNull(iDeletedAt),
-                    dedupKey = c.getString(iDedupKey),
-                    attachments = jsonToAttachments(c.getString(iAttachments)),
-                    reactions = jsonToReactions(c.getString(iReactions)),
-                    errorMessage = c.getStringOrNull(iErrorMsg)
-                )
-                grouped.getOrPut(convId) { ArrayList() }.add(msg)
+                val msg = cursorToMessage(c, cols)
+                grouped.getOrPut(msg.conversationId) { ArrayList() }.add(msg)
             }
         }
         return grouped
@@ -1013,10 +1156,12 @@ class VelaLocalDatabase(
 
     companion object {
         const val DATABASE_NAME = "vela_messages.db"
-        const val DATABASE_VERSION = 1
+        const val DATABASE_VERSION = 2
 
         private const val TABLE_CONVERSATIONS = "conversations"
         private const val TABLE_MESSAGES = "messages"
+        private const val TABLE_MESSAGES_FTS = "messages_fts"
+        private val FTS_TOKEN_REGEX = Regex("[\\p{L}\\p{N}]+")
         private const val TABLE_FOLDERS = "folders"
         private const val TABLE_CUSTOMIZATIONS = "customizations"
         private const val TABLE_SPAM_RULES = "spam_rules"

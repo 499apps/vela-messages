@@ -1,0 +1,6 @@
+Vela Messages v1.2.6 — Security & Performance:
+• Vault at-rest encryption wired end-to-end: locked chats store AES-256-GCM envelopes in SQLite with redacted previews and passphrase unlock.
+• In-app OTP copies set EXTRA_IS_SENSITIVE on Android 13+ with redacted toasts.
+• SQLite FTS4 prefix search index (with v1→v2 backfill) and 80-message thread pagination.
+• SQL-filtered device contacts lookup.
+• CI workflow for RustSec audit, unit tests, and Lint.

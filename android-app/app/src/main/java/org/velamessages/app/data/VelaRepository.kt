@@ -128,6 +128,39 @@ class VelaRepository(
 
     private fun activeVaultPrefs(): SharedPreferences? = externalVaultPrefs ?: prefs
 
+    private fun prepareConversationForDisk(conv: Conversation): Conversation =
+        if (conv.isVaultLocked) conv.copy(lastMessagePreview = "Locked conversation") else conv
+
+    private fun prepareMessageForDisk(conv: Conversation?, msg: Message): Message {
+        if (conv?.isVaultLocked != true) return msg
+        if (VelaVaultCrypto.isEncryptedEnvelope(msg.body)) {
+            return if (msg.isVaultEncrypted) msg else msg.copy(isVaultEncrypted = true)
+        }
+        val key = vaultKeyBytes ?: return msg
+        return msg.copy(
+            body = VelaVaultCrypto.encryptBody(key, msg.id, msg.body),
+            isVaultEncrypted = true
+        )
+    }
+
+    private fun exportDiskSnapshot(): PersistedSnapshot {
+        val convs = _conversations.value
+        val convMap = convs.associateBy { it.id }
+        return PersistedSnapshot(
+            conversations = convs.map { prepareConversationForDisk(it) },
+            messagesByConversation = _messagesByConversation.value.mapValues { (convId, msgs) ->
+                val conv = convMap[convId]
+                msgs.map { prepareMessageForDisk(conv, it) }
+            },
+            folders = _folders.value,
+            customizations = _customizations.value,
+            spamRules = _spamRules.value,
+            whitelist = _whitelist.value,
+            scheduledMessages = _scheduledMessages.value,
+            cloudTargets = _cloudBackupTargets.value
+        )
+    }
+
     /**
      * Derives a 256-bit AES-GCM key via PBKDF2-HMAC-SHA256 (600,000 iterations),
      * stores ONLY the random salt + encrypted verifier blob (never the raw passphrase),
@@ -147,6 +180,10 @@ class VelaRepository(
             apply()
         }
         updateSettings { it.copy(vaultPassphraseConfigured = true, vaultUnlocked = true) }
+        val lockedIds = _conversations.value.filter { it.isVaultLocked }.map { it.id }.toSet()
+        if (lockedIds.isNotEmpty()) {
+            persistIncrementalConversations(lockedIds, includeMessages = true)
+        }
         return true
     }
 
@@ -162,6 +199,36 @@ class VelaRepository(
         return if (VelaVaultCrypto.verifyKey(derived, verifierB64)) {
             vaultKeyBytes?.fill(0)
             vaultKeyBytes = derived
+            val lockedIds = _conversations.value.filter { it.isVaultLocked }.map { it.id }.toSet()
+            if (lockedIds.isNotEmpty()) {
+                _messagesByConversation.update { map ->
+                    map.mapValues { (convId, msgs) ->
+                        if (convId !in lockedIds) msgs
+                        else msgs.map { m ->
+                            if (VelaVaultCrypto.isEncryptedEnvelope(m.body)) {
+                                runCatching {
+                                    m.copy(
+                                        body = VelaVaultCrypto.decryptBody(derived, m.id, m.body),
+                                        isVaultEncrypted = false
+                                    )
+                                }.getOrDefault(m)
+                            } else m
+                        }
+                    }
+                }
+                _conversations.update { list ->
+                    list.map { c ->
+                        if (c.id !in lockedIds) c
+                        else {
+                            val latest = _messagesByConversation.value[c.id]
+                                ?.maxByOrNull { it.timestamps.receivedAtMs }
+                            if (latest != null) {
+                                c.copy(lastMessagePreview = latest.body.ifBlank { "[Attachment]" }.take(120))
+                            } else c
+                        }
+                    }
+                }
+            }
             updateSettings { it.copy(vaultUnlocked = true) }
             true
         } else {
@@ -172,6 +239,30 @@ class VelaRepository(
 
     /** Zeroizes the in-memory Vault key immediately and re-locks the UI state. */
     fun lockVault() {
+        val activeKey = vaultKeyBytes
+        val lockedIds = _conversations.value.filter { it.isVaultLocked }.map { it.id }.toSet()
+        if (activeKey != null && lockedIds.isNotEmpty()) {
+            _messagesByConversation.update { map ->
+                map.mapValues { (convId, msgs) ->
+                    if (convId !in lockedIds) msgs
+                    else msgs.map { m ->
+                        if (VelaVaultCrypto.isEncryptedEnvelope(m.body)) {
+                            if (m.isVaultEncrypted) m else m.copy(isVaultEncrypted = true)
+                        } else {
+                            m.copy(
+                                body = VelaVaultCrypto.encryptBody(activeKey, m.id, m.body),
+                                isVaultEncrypted = true
+                            )
+                        }
+                    }
+                }
+            }
+            _conversations.update { list ->
+                list.map { c ->
+                    if (c.id in lockedIds) c.copy(lastMessagePreview = "Locked conversation") else c
+                }
+            }
+        }
         vaultKeyBytes?.fill(0)
         vaultKeyBytes = null
         if (_settings.value.vaultUnlocked) {
@@ -395,14 +486,20 @@ class VelaRepository(
         } else {
             _conversations.value.filter { it.id in conversationIds }
         }
+        val convMap = convs.associateBy { it.id }
+        val diskConvs = convs.map { prepareConversationForDisk(it) }
         val msgs = if (conversationIds == null) {
             _messagesByConversation.value
         } else {
             _messagesByConversation.value.filterKeys { it in conversationIds }
         }
-        if (convs.isEmpty() && msgs.isEmpty()) return
+        val diskMsgs = msgs.mapValues { (convId, list) ->
+            val conv = convMap[convId]
+            list.map { prepareMessageForDisk(conv, it) }
+        }
+        if (diskConvs.isEmpty() && diskMsgs.isEmpty()) return
         persistScope.launch {
-            runCatching { db.upsertConversationsAndMessages(convs, msgs) }
+            runCatching { db.upsertConversationsAndMessages(diskConvs, diskMsgs) }
         }
     }
 
@@ -662,10 +759,50 @@ class VelaRepository(
                 persistIncrementalConversations(setOf(conversationId))
             }
             SwipeAction.MOVE_TO_VAULT -> {
+                var nowLocked: Boolean? = null
                 _conversations.update { list ->
-                    list.map { if (it.id == conversationId) it.copy(isVaultLocked = !it.isVaultLocked) else it }
+                    list.map {
+                        if (it.id == conversationId) {
+                            val next = !it.isVaultLocked
+                            nowLocked = next
+                            it.copy(isVaultLocked = next)
+                        } else it
+                    }
                 }
-                persistIncrementalConversations(setOf(conversationId))
+                if (nowLocked == true) {
+                    removeEntitiesForConversations(setOf(conversationId))
+                    persistIncrementalConversations(setOf(conversationId), includeMessages = true)
+                } else if (nowLocked == false) {
+                    val key = vaultKeyBytes
+                    if (key != null) {
+                        _messagesByConversation.update { map ->
+                            val msgs = map[conversationId] ?: return@update map
+                            map + (conversationId to msgs.map { m ->
+                                if (VelaVaultCrypto.isEncryptedEnvelope(m.body)) {
+                                    runCatching {
+                                        m.copy(
+                                            body = VelaVaultCrypto.decryptBody(key, m.id, m.body),
+                                            isVaultEncrypted = false
+                                        )
+                                    }.getOrDefault(m)
+                                } else m.copy(isVaultEncrypted = false)
+                            })
+                        }
+                        val latest = _messagesByConversation.value[conversationId]
+                            ?.maxByOrNull { it.timestamps.receivedAtMs }
+                        if (latest != null) {
+                            _conversations.update { list ->
+                                list.map { c ->
+                                    if (c.id == conversationId) {
+                                        c.copy(lastMessagePreview = latest.body.ifBlank { "[Attachment]" }.take(120))
+                                    } else c
+                                }
+                            }
+                        }
+                    }
+                    persistIncrementalConversations(setOf(conversationId), includeMessages = true)
+                    rebuildEntityIndex()
+                }
             }
             SwipeAction.CALL -> Unit // Handled by UI layer launching ACTION_DIAL
         }
@@ -1095,8 +1232,10 @@ class VelaRepository(
             ?.filter { it.id in messageIds }
             .orEmpty()
         if (updatedMsgs.isNotEmpty()) {
+            val conv = _conversations.value.firstOrNull { it.id == conversationId }
+            val diskMsgs = updatedMsgs.map { prepareMessageForDisk(conv, it) }
             localDb?.let { db ->
-                persistScope.launch { runCatching { db.upsertMessages(conversationId, updatedMsgs) } }
+                persistScope.launch { runCatching { db.upsertMessages(conversationId, diskMsgs) } }
             }
         }
     }
@@ -1271,13 +1410,19 @@ class VelaRepository(
         val db = localDb ?: return
         if (conversationIds.isEmpty()) return
         val convs = _conversations.value.filter { it.id in conversationIds }
+        val convMap = convs.associateBy { it.id }
+        val diskConvs = convs.map { prepareConversationForDisk(it) }
         val msgs = if (includeMessages) {
             _messagesByConversation.value.filterKeys { it in conversationIds }
+                .mapValues { (convId, list) ->
+                    val conv = convMap[convId]
+                    list.map { prepareMessageForDisk(conv, it) }
+                }
         } else {
             emptyMap()
         }
         persistScope.launch {
-            runCatching { db.upsertConversationsAndMessages(convs, msgs) }
+            runCatching { db.upsertConversationsAndMessages(diskConvs, msgs) }
         }
     }
 
@@ -1287,17 +1432,19 @@ class VelaRepository(
         includeConv: Boolean = true
     ) {
         val db = localDb ?: return
-        val convs = if (includeConv) {
-            listOfNotNull(_conversations.value.firstOrNull { it.id == conversationId })
+        val conv = _conversations.value.firstOrNull { it.id == conversationId }
+        val diskMessage = prepareMessageForDisk(conv, message)
+        val diskConvs = if (includeConv && conv != null) {
+            listOf(prepareConversationForDisk(conv))
         } else {
             emptyList()
         }
         persistScope.launch {
             runCatching {
-                if (convs.isNotEmpty()) {
-                    db.upsertConversationsAndMessages(convs, mapOf(conversationId to listOf(message)))
+                if (diskConvs.isNotEmpty()) {
+                    db.upsertConversationsAndMessages(diskConvs, mapOf(conversationId to listOf(diskMessage)))
                 } else {
-                    db.upsertMessage(conversationId, message)
+                    db.upsertMessage(conversationId, diskMessage)
                 }
             }
         }
@@ -1358,8 +1505,14 @@ class VelaRepository(
         persistJob?.cancel()
         persistJob = persistScope.launch {
             delay(250L)
-            runCatching { db.saveSnapshot(exportPersistedSnapshot()) }
+            runCatching { db.saveSnapshot(exportDiskSnapshot()) }
         }
+    }
+
+    internal fun persistNowSyncForTest() {
+        val db = localDb ?: return
+        persistJob?.cancel()
+        db.saveSnapshot(exportDiskSnapshot())
     }
 
     private fun loadRecentEmojis(): List<String> {
@@ -1373,6 +1526,11 @@ class VelaRepository(
 
     fun search(query: SearchQuery): List<SearchHit> {
         val needle = query.text.trim().lowercase()
+        val ftsCandidateIds: Set<String>? = if (needle.isNotEmpty() && localDb != null) {
+            localDb.searchMessageIdsFts(needle, query.conversationId)?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
         val convMap = _conversations.value.associateBy { it.id }
         val results = mutableListOf<SearchHit>()
 
@@ -1382,15 +1540,19 @@ class VelaRepository(
             if (conv.deletedAtMs != null) continue
             if (query.category != null && conv.category != query.category) continue
             if (query.folderId != null && query.folderId !in conv.folderIds) continue
+            val titleMatches = needle.isNotEmpty() && conv.title.lowercase().contains(needle)
 
             for (msg in messages) {
                 if (query.simSlot != null && msg.simSlot != query.simSlot) continue
                 if (query.hasMedia && msg.attachments.isEmpty()) continue
                 if (query.hasLink && !URL_REGEX.containsMatchIn(msg.body)) continue
-                if (needle.isNotEmpty() && !msg.body.lowercase().contains(needle) &&
-                    !conv.title.lowercase().contains(needle)
-                ) {
-                    continue
+                if (needle.isNotEmpty()) {
+                    val matches = if (ftsCandidateIds != null) {
+                        msg.id in ftsCandidateIds || titleMatches
+                    } else {
+                        msg.body.lowercase().contains(needle) || titleMatches
+                    }
+                    if (!matches) continue
                 }
                 results.add(
                     SearchHit(

@@ -145,12 +145,27 @@ suspend fun queryDeviceContacts(
         ContactsContract.CommonDataKinds.Phone.PHOTO_URI
     )
 
+    val selection: String?
+    val selectionArgs: Array<String>?
+    if (trimmedQuery.isNotEmpty()) {
+        val numberPattern = if (digitQuery.isNotEmpty()) {
+            "%" + digitQuery.toCharArray().joinToString("%") + "%"
+        } else {
+            "%$trimmedQuery%"
+        }
+        selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ? OR ${ContactsContract.CommonDataKinds.Phone.NUMBER} LIKE ?"
+        selectionArgs = arrayOf("%$trimmedQuery%", numberPattern)
+    } else {
+        selection = null
+        selectionArgs = null
+    }
+
     runCatching {
         context.contentResolver.query(
             ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
             projection,
-            null,
-            null,
+            selection,
+            selectionArgs,
             "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
         )?.use { cursor ->
             val lookupIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.LOOKUP_KEY)

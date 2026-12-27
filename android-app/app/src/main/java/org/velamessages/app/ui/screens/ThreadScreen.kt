@@ -1,10 +1,9 @@
 package org.velamessages.app.ui.screens
 
 import android.Manifest
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
+import org.velamessages.app.platform.security.VelaClipboard
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -436,9 +435,10 @@ fun ThreadScreen(
     }
 
     val copyToClipboard: (String) -> Unit = { text ->
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("Vela", text))
-        Toast.makeText(context, "Copied: ${text.take(36)}", Toast.LENGTH_SHORT).show()
+        VelaClipboard.copyText(context, text)
+    }
+    val copySensitiveToClipboard: (String) -> Unit = { text ->
+        VelaClipboard.copyText(context, text, label = "OTP Code", isSensitive = true)
     }
 
     val launchExternalEntityAction: (IndexedEntity) -> Unit = { entity ->
@@ -646,15 +646,21 @@ fun ThreadScreen(
     }
 
     val newestFirst = settings.threadNewestFirst
+    var visibleWindowSize by remember(conversationId) { mutableIntStateOf(80) }
+    val remainingEarlierCount = if (inThreadQuery.isBlank()) {
+        (allMessages.size - visibleWindowSize).coerceAtLeast(0)
+    } else 0
 
     // Chronological by default (oldest top → newest bottom); user-toggleable to Newest-on-Top
-    val visibleMessages = remember(allMessages, inThreadQuery, newestFirst) {
+    val visibleMessages = remember(allMessages, inThreadQuery, newestFirst, visibleWindowSize) {
         val q = inThreadQuery.trim().lowercase()
-        val filtered = if (q.isEmpty()) allMessages else allMessages.filter { it.body.lowercase().contains(q) }
-        if (newestFirst) {
-            filtered.sortedByDescending { it.timestamps.receivedAtMs }
+        if (q.isNotEmpty()) {
+            val filtered = allMessages.filter { it.body.lowercase().contains(q) }
+            if (newestFirst) filtered.sortedByDescending { it.timestamps.receivedAtMs }
+            else filtered.sortedBy { it.timestamps.receivedAtMs }
         } else {
-            filtered.sortedBy { it.timestamps.receivedAtMs }
+            val windowed = allMessages.sortedBy { it.timestamps.receivedAtMs }.takeLast(visibleWindowSize)
+            if (newestFirst) windowed.asReversed() else windowed
         }
     }
     val displayGroups = remember(visibleMessages) {
@@ -1528,7 +1534,10 @@ fun ThreadScreen(
                                 EntityPreviewBanner(
                                     entity = entity,
                                     onQuickPreview = { previewTargetEntity = entity },
-                                    onCopy = copyToClipboard
+                                    onCopy = { value ->
+                                        if (entity.bucket == IndexBucket.CODES) copySensitiveToClipboard(value)
+                                        else copyToClipboard(value)
+                                    }
                                 )
 
                                 if (entity.contextSnippet.isNotBlank()) {
@@ -1641,9 +1650,33 @@ fun ThreadScreen(
         ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("thread_messages_list"),
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 116.dp)
         ) {
+            if (remainingEarlierCount > 0 && !newestFirst) {
+                item(key = "load_earlier_header") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        OutlinedButton(
+                            onClick = { visibleWindowSize += 80 },
+                            modifier = Modifier.testTag("thread_load_earlier_button")
+                        ) {
+                            Text(
+                                text = "Load earlier messages (+${remainingEarlierCount.coerceAtMost(80)} of $remainingEarlierCount)",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
             itemsIndexed(displayGroups, key = { _, g -> g.primaryMessage.id }) { index, group ->
                 val msg = group.primaryMessage
                 val isOut = msg.direction == MessageDirection.OUTGOING
@@ -2154,7 +2187,7 @@ fun ThreadScreen(
                                     shape = RoundedCornerShape(12.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                     modifier = Modifier.clickable {
-                                        if (ent.bucket == IndexBucket.CODES) copyToClipboard(ent.value)
+                                        if (ent.bucket == IndexBucket.CODES) copySensitiveToClipboard(ent.value)
                                         else launchExternalEntityAction(ent)
                                     }
                                 ) {
@@ -2184,6 +2217,28 @@ fun ThreadScreen(
                         }
                     }
                 }
+                }
+            }
+            if (remainingEarlierCount > 0 && newestFirst) {
+                item(key = "load_earlier_footer") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        OutlinedButton(
+                            onClick = { visibleWindowSize += 80 },
+                            modifier = Modifier.testTag("thread_load_earlier_button")
+                        ) {
+                            Text(
+                                text = "Load earlier messages (+${remainingEarlierCount.coerceAtMost(80)} of $remainingEarlierCount)",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -2388,7 +2443,10 @@ fun ThreadScreen(
     EntityQuickPreviewModal(
         entity = previewTargetEntity,
         onDismiss = { previewTargetEntity = null },
-        onCopy = copyToClipboard,
+        onCopy = { value ->
+            if (previewTargetEntity?.bucket == IndexBucket.CODES) copySensitiveToClipboard(value)
+            else copyToClipboard(value)
+        },
         onOpenInChat = {
             val targetMsgId = previewTargetEntity?.messageId
             previewTargetEntity = null
@@ -2532,9 +2590,14 @@ fun ThreadScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        cm.setPrimaryClip(ClipData.newPlainText("Vela", ent.value))
-                                        Toast.makeText(context, "Copied ${ent.bucket.label}: ${ent.value.take(30)}", Toast.LENGTH_SHORT).show()
+                                        val isCode = ent.bucket == IndexBucket.CODES
+                                        VelaClipboard.copyText(
+                                            context = context,
+                                            text = ent.value,
+                                            label = if (isCode) "OTP Code" else "Vela",
+                                            isSensitive = isCode,
+                                            toastMessage = if (isCode) "OTP code copied" else "Copied ${ent.bucket.label}: ${ent.value.take(30)}"
+                                        )
                                     }
                             ) {
                                 Row(
@@ -2636,9 +2699,11 @@ fun ThreadScreen(
                     ) {
                         Button(
                             onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("Vela", target.body))
-                                Toast.makeText(context, "Message text copied", Toast.LENGTH_SHORT).show()
+                                VelaClipboard.copyText(
+                                    context = context,
+                                    text = target.body,
+                                    toastMessage = "Message text copied"
+                                )
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
