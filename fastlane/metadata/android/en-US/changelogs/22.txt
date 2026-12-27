@@ -1,0 +1,4 @@
+Vela Messages v1.2.8 — Sticky Inbox Filters:
+• Inbox filters (Unread, categories, and custom folders) now stay sticky when opening a conversation, reading it, switching tabs, rotating, or restarting the app.
+• Filters only change when you tap a chip or reset them.
+• Rotary bucket selection also persists across back-stack navigation.

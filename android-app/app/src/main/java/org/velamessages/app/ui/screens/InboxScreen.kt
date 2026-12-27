@@ -99,7 +99,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import org.velamessages.app.data.InboxFilterState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -171,10 +173,11 @@ fun InboxScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    var selectedCategory by remember { mutableStateOf<InboxCategory?>(null) }
-    var selectedFolderId by remember { mutableStateOf<String?>(null) }
-    var filterUnreadOnly by remember { mutableStateOf(false) }
-    var activeBucket by remember { mutableStateOf(IndexBucket.CHATS) }
+    val inboxFilter by repository.inboxFilter.collectAsState()
+    val selectedCategory = inboxFilter.category
+    val selectedFolderId = inboxFilter.folderId
+    val filterUnreadOnly = inboxFilter.unreadOnly
+    var activeBucket by rememberSaveable { mutableStateOf(IndexBucket.CHATS) }
     var rotaryOpen by remember { mutableStateOf(false) }
     var bucketSearchText by remember { mutableStateOf("") }
     var searchExpanded by remember { mutableStateOf(false) }
@@ -1094,8 +1097,9 @@ fun InboxScreen(
                                     onOpenEntity = {
                                         when (entity.bucket) {
                                             IndexBucket.FOLDERS -> {
-                                                selectedFolderId = entity.conversationId
-                                                selectedCategory = null
+                                                repository.updateInboxFilter {
+                                                    it.copy(folderId = entity.conversationId, category = null)
+                                                }
                                                 activeBucket = IndexBucket.CHATS
                                             }
                                             else -> onOpenThread(entity.conversationId)
@@ -1134,15 +1138,15 @@ fun InboxScreen(
                     FilterChip(
                         selected = selectedCategory == null && selectedFolderId == null && !filterUnreadOnly,
                         onClick = {
-                            selectedCategory = null
-                            selectedFolderId = null
-                            filterUnreadOnly = false
+                            repository.updateInboxFilter { InboxFilterState() }
                         },
                         label = { Text("All") }
                     )
                     FilterChip(
                         selected = filterUnreadOnly,
-                        onClick = { filterUnreadOnly = !filterUnreadOnly },
+                        onClick = {
+                            repository.updateInboxFilter { it.copy(unreadOnly = !it.unreadOnly) }
+                        },
                         modifier = Modifier.testTag("inbox_filter_unread_chip"),
                         leadingIcon = if (unreadThreadsCount > 0 || filterUnreadOnly) {
                             {
@@ -1164,14 +1168,18 @@ fun InboxScreen(
                     InboxCategory.entries.filter { it != InboxCategory.SPAM }.forEach { cat ->
                         FilterChip(
                             selected = selectedCategory == cat && selectedFolderId == null,
-                            onClick = { selectedCategory = cat; selectedFolderId = null },
+                            onClick = {
+                                repository.updateInboxFilter { it.copy(category = cat, folderId = null) }
+                            },
                             label = { Text(cat.label) }
                         )
                     }
                     folders.forEach { folder ->
                         FilterChip(
                             selected = selectedFolderId == folder.id,
-                            onClick = { selectedFolderId = folder.id; selectedCategory = null },
+                            onClick = {
+                                repository.updateInboxFilter { it.copy(folderId = folder.id, category = null) }
+                            },
                             label = { Text(folder.name) }
                         )
                     }
@@ -1213,7 +1221,9 @@ fun InboxScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                         Button(
-                                            onClick = { filterUnreadOnly = false },
+                                            onClick = {
+                                                repository.updateInboxFilter { it.copy(unreadOnly = false) }
+                                            },
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .testTag("inbox_clear_unread_filter_button")
@@ -1422,8 +1432,7 @@ fun InboxScreen(
         onOpenInChat = { targetId ->
             val current = previewTargetEntity
             if (current?.bucket == IndexBucket.FOLDERS) {
-                selectedFolderId = targetId
-                selectedCategory = null
+                repository.updateInboxFilter { it.copy(folderId = targetId, category = null) }
                 activeBucket = IndexBucket.CHATS
             } else {
                 onOpenThread(targetId)

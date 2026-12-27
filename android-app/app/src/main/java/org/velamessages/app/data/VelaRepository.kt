@@ -70,6 +70,9 @@ class VelaRepository(
     private val _settings = MutableStateFlow(loadSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
+    private val _inboxFilter = MutableStateFlow(loadInboxFilter())
+    val inboxFilter: StateFlow<InboxFilterState> = _inboxFilter.asStateFlow()
+
     private val _lanSyncState = MutableStateFlow(LanSyncState())
     val lanSyncState: StateFlow<LanSyncState> = _lanSyncState.asStateFlow()
 
@@ -1966,6 +1969,37 @@ class VelaRepository(
     // ------------------------------------------------------------------------
     // Settings Persistence (SharedPreferences)
     // ------------------------------------------------------------------------
+
+    private fun loadInboxFilter(): InboxFilterState {
+        val p = prefs ?: return InboxFilterState()
+        val category = p.getString("inbox_filter_category", null)?.let { name ->
+            runCatching { InboxCategory.valueOf(name) }.getOrNull()
+        }
+        val folderId = p.getString("inbox_filter_folder_id", null)?.takeIf { it.isNotBlank() }
+        val unreadOnly = p.getBoolean("inbox_filter_unread_only", false)
+        return InboxFilterState(
+            category = category,
+            folderId = folderId,
+            unreadOnly = unreadOnly
+        )
+    }
+
+    private fun persistInboxFilter(state: InboxFilterState) {
+        prefs?.edit()?.apply {
+            if (state.category != null) putString("inbox_filter_category", state.category.name)
+            else remove("inbox_filter_category")
+            if (!state.folderId.isNullOrBlank()) putString("inbox_filter_folder_id", state.folderId)
+            else remove("inbox_filter_folder_id")
+            putBoolean("inbox_filter_unread_only", state.unreadOnly)
+            apply()
+        }
+    }
+
+    fun updateInboxFilter(transform: (InboxFilterState) -> InboxFilterState) {
+        val next = transform(_inboxFilter.value)
+        _inboxFilter.value = next
+        persistInboxFilter(next)
+    }
 
     private fun loadSettings(): AppSettings {
         val p = prefs ?: return AppSettings()

@@ -1,11 +1,19 @@
 package org.velamessages.app
 
 import android.app.Application
+import android.content.Context
 import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -23,6 +31,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.velamessages.app.data.Conversation
 import org.velamessages.app.data.InboxCategory
+import org.velamessages.app.data.InboxFilterState
 import org.velamessages.app.data.PersistedSnapshot
 import org.velamessages.app.data.VelaRepository
 import org.velamessages.app.ui.components.AvatarBadge
@@ -209,5 +218,124 @@ class UnreadFilterAndBadgeTest {
         composeRule.waitForIdle()
         composeRule.onAllNodesWithTag("avatar_unread_badge", useUnmergedTree = true)
             .assertCountEquals(1)
+    }
+
+    @Test
+    fun inboxScreen_filtersStayStickyAcrossThreadNavigationAndBack() {
+        val repo = VelaRepository(seedSampleData = false)
+        repo.updateSettings {
+            it.copy(
+                initialHistoryImportCompleted = true,
+                initialImportPromptDismissed = true
+            )
+        }
+        repo.restorePersistedSnapshot(
+            PersistedSnapshot(
+                conversations = listOf(
+                    Conversation(
+                        id = "conv_alice",
+                        participants = listOf("+14155550201"),
+                        displayName = "Alice Unread",
+                        category = InboxCategory.PERSONAL,
+                        unreadCount = 1,
+                        lastMessagePreview = "First unread",
+                        lastMessageAtMs = 30_000L
+                    ),
+                    Conversation(
+                        id = "conv_cara",
+                        participants = listOf("+14155550203"),
+                        displayName = "Cara Unread",
+                        category = InboxCategory.PERSONAL,
+                        unreadCount = 1,
+                        lastMessagePreview = "Second unread",
+                        lastMessageAtMs = 20_000L
+                    ),
+                    Conversation(
+                        id = "conv_bob",
+                        participants = listOf("+14155550202"),
+                        displayName = "Bob Read",
+                        category = InboxCategory.PERSONAL,
+                        unreadCount = 0,
+                        lastMessagePreview = "Already read",
+                        lastMessageAtMs = 10_000L
+                    )
+                )
+            )
+        )
+
+        composeRule.setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                var openThreadId by remember { mutableStateOf<String?>(null) }
+                if (openThreadId == null) {
+                    InboxScreen(
+                        activity = null,
+                        repository = repo,
+                        onOpenThread = { id -> openThreadId = id },
+                        onOpenTrash = {},
+                        onOpenBackup = {},
+                        onOpenRcs = {}
+                    )
+                } else {
+                    Column {
+                        Text("Thread: $openThreadId")
+                        Button(onClick = { openThreadId = null }) {
+                            Text("Back to Inbox")
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Activate sticky Unread filter
+        composeRule.onNodeWithTag("inbox_filter_unread_chip").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Bob Read").assertDoesNotExist()
+        composeRule.onNodeWithText("Alice Unread").assertIsDisplayed()
+
+        // Open Alice's thread (disposes InboxScreen from composition just like NavHost)
+        composeRule.onNodeWithText("Alice Unread").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Thread: conv_alice").assertIsDisplayed()
+
+        // Mark Alice read and return to Inbox
+        composeRule.runOnIdle { repo.markConversationRead("conv_alice") }
+        composeRule.onNodeWithText("Back to Inbox").performClick()
+        composeRule.waitForIdle()
+
+        // Unread filter MUST remain selected and keep hiding read chats
+        composeRule.onNodeWithTag("inbox_filter_unread_chip")
+            .assertIsSelected()
+            .assertTextContains("Unread (1)", substring = true)
+        composeRule.onNodeWithText("Cara Unread").assertIsDisplayed()
+        composeRule.onNodeWithText("Alice Unread").assertDoesNotExist()
+        composeRule.onNodeWithText("Bob Read").assertDoesNotExist()
+    }
+
+    @Test
+    fun repository_inboxFilterPersistsAcrossRestartWithSharedPreferences() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val prefsName = "sticky_inbox_filter_test_prefs"
+        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        try {
+            val first = VelaRepository(prefs = prefs, seedSampleData = false)
+            first.updateInboxFilter {
+                it.copy(category = InboxCategory.PERSONAL, unreadOnly = true)
+            }
+
+            // Simulate cold restart reading from the same SharedPreferences
+            val restarted = VelaRepository(prefs = prefs, seedSampleData = false)
+            assertEquals(
+                InboxFilterState(
+                    category = InboxCategory.PERSONAL,
+                    folderId = null,
+                    unreadOnly = true
+                ),
+                restarted.inboxFilter.value
+            )
+        } finally {
+            prefs.edit().clear().commit()
+        }
     }
 }

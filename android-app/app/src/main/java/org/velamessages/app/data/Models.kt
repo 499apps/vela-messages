@@ -43,6 +43,12 @@ enum class InboxCategory(val label: String) {
     SPAM("Spam")
 }
 
+data class InboxFilterState(
+    val category: InboxCategory? = null,
+    val folderId: String? = null,
+    val unreadOnly: Boolean = false
+)
+
 enum class LockScreenRedaction(val label: String) {
     SHOW_ALL("Show sender & message"),
     SENDER_ONLY("Sender only"),
