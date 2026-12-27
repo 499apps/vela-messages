@@ -6,11 +6,14 @@ import android.content.Context
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.width
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -235,6 +238,53 @@ class PinnedSnippetsAndTranslateTest {
         } finally {
             VelaTranslationService.overrideTranslatorForTest = null
             VelaTranslationService.clearCache()
+        }
+    }
+
+    @Test
+    fun threadScreen_composerActionsSitBelowWideMessageField() {
+        val repo = VelaRepository(seedSampleData = false)
+        val saved = repo.onIncomingSms(
+            senderAddress = "+14155550188",
+            body = "Testing composer layout",
+            sentAtMs = 1_000L,
+            receivedAtMs = 1_000L,
+            simSubscriptionId = 1,
+            simSlot = 0
+        )!!.first
+        val undoController = UndoSendController(repo)
+
+        composeRule.setContent {
+            MaterialTheme {
+                ThreadScreen(
+                    activity = null,
+                    repository = repo,
+                    undoSendController = undoController,
+                    conversationId = saved.conversationId,
+                    onBack = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val fieldBounds = composeRule.onNodeWithTag("composer_text_field").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected wide message entry field (>=220.dp), got ${fieldBounds.width}",
+            fieldBounds.width >= 220.dp
+        )
+
+        val actionTags = listOf(
+            "composer_attach_button",
+            "composer_emoji_gif_button",
+            "composer_pinned_snippets_button",
+            "composer_schedule_button"
+        )
+        for (tag in actionTags) {
+            val btnBounds = composeRule.onNodeWithTag(tag).getUnclippedBoundsInRoot()
+            assertTrue(
+                "Expected $tag (top=${btnBounds.top}) to sit below message field (bottom=${fieldBounds.bottom})",
+                btnBounds.top >= fieldBounds.bottom
+            )
         }
     }
 }

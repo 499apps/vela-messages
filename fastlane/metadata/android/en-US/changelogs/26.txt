@@ -1,0 +1,3 @@
+Vela Messages v1.2.12 — Wide 2-Row Message Composer:
+• Moved Attachments, Emoji/GIFs, Pinned Messages, Schedule, and the Dual-SIM toggle onto a clean toolbar row directly below the message entry field.
+• The message entry box now spans full width beside Send/Mic instead of being squished into a narrow box.

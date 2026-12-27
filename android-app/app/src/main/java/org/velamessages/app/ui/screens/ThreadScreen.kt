@@ -1180,48 +1180,18 @@ fun ThreadScreen(
                             }
                         }
                     } else {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        IconButton(
-                            onClick = { showAttachSheet = true },
-                            modifier = Modifier.size(34.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.AttachFile, contentDescription = "Attach", modifier = Modifier.size(20.dp))
-                        }
-                        IconButton(
-                            onClick = {
-                                emojiGifInitialTab = EmojiGifTab.EMOJI
-                                showEmojiGifSheet = true
-                            },
-                            modifier = Modifier
-                                .size(34.dp)
-                                .testTag("composer_emoji_gif_button")
-                        ) {
-                            Icon(Icons.Default.EmojiEmotions, contentDescription = "Emoji and GIFs", modifier = Modifier.size(20.dp))
-                        }
-                        IconButton(
-                            onClick = {
-                                snippetPrefillBody = null
-                                showPinnedSnippetsSheet = true
-                            },
-                            modifier = Modifier
-                                .size(34.dp)
-                                .testTag("composer_pinned_snippets_button")
-                        ) {
-                            Icon(Icons.Default.Bookmark, contentDescription = "Pinned messages", modifier = Modifier.size(20.dp))
-                        }
-                        IconButton(
-                            onClick = { showScheduleDialog = true },
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(Icons.Default.Schedule, contentDescription = "Schedule", modifier = Modifier.size(20.dp))
-                        }
                         Surface(
-                            shape = RoundedCornerShape(24.dp),
+                            shape = RoundedCornerShape(22.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier
@@ -1257,29 +1227,7 @@ fun ThreadScreen(
                                 )
                             }
                         }
-                        Spacer(Modifier.width(5.dp))
-                        // 1-tap Dual-SIM toggle pill right beside Send
-                        selectedSim?.let { sim ->
-                            val simColor = Color(sim.colorArgb)
-                            Surface(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .semantics { contentDescription = "Switch SIM (currently SIM ${sim.slotIndex + 1})" }
-                                    .clickable {
-                                        selectedSim = nextSimToggle(sims, selectedSim?.subscriptionId)
-                                    },
-                                color = simColor.copy(alpha = 0.22f)
-                            ) {
-                                Text(
-                                    text = "S${sim.slotIndex + 1}",
-                                    color = simColor,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
-                                )
-                            }
-                            Spacer(Modifier.width(5.dp))
-                        }
+                        Spacer(Modifier.width(8.dp))
                         val hasContent = draftState.text.isNotBlank() || pendingAttachments.isNotEmpty()
                         if (!hasContent) {
                             IconButton(
@@ -1383,6 +1331,76 @@ fun ThreadScreen(
                                     contentDescription = "Send",
                                     tint = MaterialTheme.colorScheme.onPrimary
                                 )
+                            }
+                        }
+                        }
+                        // Dedicated action toolbar row below message field (keeps text box wide)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("composer_actions_row"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            IconButton(
+                                onClick = { showAttachSheet = true },
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .testTag("composer_attach_button")
+                            ) {
+                                Icon(Icons.Default.AttachFile, contentDescription = "Attach", modifier = Modifier.size(20.dp))
+                            }
+                            IconButton(
+                                onClick = {
+                                    emojiGifInitialTab = EmojiGifTab.EMOJI
+                                    showEmojiGifSheet = true
+                                },
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .testTag("composer_emoji_gif_button")
+                            ) {
+                                Icon(Icons.Default.EmojiEmotions, contentDescription = "Emoji and GIFs", modifier = Modifier.size(20.dp))
+                            }
+                            IconButton(
+                                onClick = {
+                                    snippetPrefillBody = null
+                                    showPinnedSnippetsSheet = true
+                                },
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .testTag("composer_pinned_snippets_button")
+                            ) {
+                                Icon(Icons.Default.Bookmark, contentDescription = "Pinned messages", modifier = Modifier.size(20.dp))
+                            }
+                            IconButton(
+                                onClick = { showScheduleDialog = true },
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .testTag("composer_schedule_button")
+                            ) {
+                                Icon(Icons.Default.Schedule, contentDescription = "Schedule", modifier = Modifier.size(20.dp))
+                            }
+                            Spacer(Modifier.weight(1f))
+                            // 1-tap Dual-SIM toggle pill aligned on the right edge
+                            selectedSim?.let { sim ->
+                                val simColor = Color(sim.colorArgb)
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .semantics { contentDescription = "Switch SIM (currently SIM ${sim.slotIndex + 1})" }
+                                        .clickable {
+                                            selectedSim = nextSimToggle(sims, selectedSim?.subscriptionId)
+                                        },
+                                    color = simColor.copy(alpha = 0.22f)
+                                ) {
+                                    Text(
+                                        text = "S${sim.slotIndex + 1}",
+                                        color = simColor,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
                             }
                         }
                     }
