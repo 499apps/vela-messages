@@ -472,7 +472,9 @@ data class AppSettings(
     val screenEffectsEnabled: Boolean = true,
     val richLinkPreviewsEnabled: Boolean = false,
     val cloudBackupSchedule: CloudBackupSchedule = CloudBackupSchedule.OFF,
-    val cloudBackupRetentionCount: Int = 5
+    val cloudBackupRetentionCount: Int = 5,
+    val initialHistoryImportCompleted: Boolean = false,
+    val initialImportPromptDismissed: Boolean = false
 )
 
 enum class CloudBackupProvider(

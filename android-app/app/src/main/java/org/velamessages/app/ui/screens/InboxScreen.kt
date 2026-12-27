@@ -166,6 +166,7 @@ fun InboxScreen(
     val settings by repository.settings.collectAsState()
     val indexedEntities by repository.indexedEntities.collectAsState()
     val syncProgress by repository.syncProgress.collectAsState()
+    val isHydrating by repository.isHydrating.collectAsState()
     val inboxListState = rememberLazyListState()
     val bucketListState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -196,7 +197,7 @@ fun InboxScreen(
     ) { grants ->
         if (grants[Manifest.permission.READ_SMS] == true) {
             dismissedSyncCompletedAt = null
-            TelephonySyncWorker.startImmediate(context)
+            TelephonySyncWorker.startImmediate(context, userApproved = true, forceResync = false)
         } else {
             repository.updateSyncProgress(
                 org.velamessages.app.data.SyncProgress(
@@ -217,7 +218,7 @@ fun InboxScreen(
             Manifest.permission.READ_SMS
         ) == PackageManager.PERMISSION_GRANTED
         if (hasReadSms) {
-            TelephonySyncWorker.startImmediate(context)
+            TelephonySyncWorker.startImmediate(context, userApproved = true, forceResync = false)
         } else {
             importPermLauncher.launch(
                 arrayOf(Manifest.permission.READ_SMS, Manifest.permission.READ_CONTACTS)
@@ -229,17 +230,6 @@ fun InboxScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 isDefaultSms = DefaultSmsRoleManager.isDefaultSmsApp(context)
-                val hasSms = ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.READ_SMS
-                ) == PackageManager.PERMISSION_GRANTED
-                if (hasSms &&
-                    allConversations.isEmpty() &&
-                    !syncProgress.isRunning &&
-                    syncProgress.completedAtMs == null
-                ) {
-                    TelephonySyncWorker.startImmediate(context)
-                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -295,12 +285,7 @@ fun InboxScreen(
     val roleLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
-        val nowDefault = DefaultSmsRoleManager.isDefaultSmsApp(context)
-        isDefaultSms = nowDefault
-        if (nowDefault) {
-            dismissedSyncCompletedAt = null
-            TelephonySyncWorker.startImmediate(context)
-        }
+        isDefaultSms = DefaultSmsRoleManager.isDefaultSmsApp(context)
     }
 
     val filteredConversations = remember(allConversations, selectedCategory, selectedFolderId) {
@@ -631,6 +616,66 @@ fun InboxScreen(
                             }
                         }) {
                             Text("Enable")
+                        }
+                    }
+                }
+            }
+
+            // One-time user-approved historical import prompt (never auto-runs)
+            val showImportApprovalCard = !searchExpanded &&
+                !isHydrating &&
+                !settings.initialHistoryImportCompleted &&
+                !settings.initialImportPromptDismissed &&
+                !syncProgress.isRunning &&
+                syncProgress.completedAtMs == null
+            if (showImportApprovalCard) {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("inbox_import_approval_card"),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Import Existing SMS & MMS?",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "One-time offline import of your device's existing messages. After this, new messages arrive automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Button(
+                                onClick = startHistoryImport,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("inbox_approve_import_button")
+                            ) {
+                                Text("Import History (One-Time)", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    repository.updateSettings { it.copy(initialImportPromptDismissed = true) }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("inbox_dismiss_import_button")
+                            ) {
+                                Text("Not Now", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }

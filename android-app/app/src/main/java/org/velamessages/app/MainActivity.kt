@@ -2,10 +2,12 @@ package org.velamessages.app
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -22,7 +24,6 @@ import org.velamessages.app.data.PendingSharePayload
 import org.velamessages.app.data.ThemeMode
 import org.velamessages.app.platform.notifications.VelaNotificationManager
 import org.velamessages.app.platform.telephony.SimHelper
-import org.velamessages.app.platform.telephony.TelephonySyncWorker
 import org.velamessages.app.ui.navigation.VelaNavHost
 import org.velamessages.app.ui.theme.VelaTheme
 
@@ -33,15 +34,13 @@ class MainActivity : FragmentActivity() {
 
     private val runtimePermissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { grants ->
+    ) { _ ->
         val app = application as VelaApplication
         val sims = SimHelper.getActiveSims(this)
         if (sims.isNotEmpty()) {
             app.repository.updateSims(sims)
         }
-        if (grants[Manifest.permission.READ_SMS] == true) {
-            TelephonySyncWorker.enqueue(this)
-        }
+        // NOTE: Never auto-trigger historical SMS/MMS import here; import is strictly user-approved & one-time.
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -152,6 +151,11 @@ class MainActivity : FragmentActivity() {
                 add(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
-        runtimePermissionsLauncher.launch(perms.toTypedArray())
+        val missing = perms.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            runtimePermissionsLauncher.launch(missing.toTypedArray())
+        }
     }
 }

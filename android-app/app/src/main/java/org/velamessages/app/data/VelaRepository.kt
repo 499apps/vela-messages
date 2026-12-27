@@ -166,6 +166,17 @@ class VelaRepository(
                 }
             }
             rebuildEntityIndex()
+            // Auto-migrate existing users who already have stored messages so they are never prompted/re-imported again
+            if (loadedFromDb.messagesByConversation.values.any { it.isNotEmpty() } &&
+                !_settings.value.initialHistoryImportCompleted
+            ) {
+                updateSettings {
+                    it.copy(
+                        initialHistoryImportCompleted = true,
+                        initialImportPromptDismissed = true
+                    )
+                }
+            }
         } else if (seedSampleData) {
             val now = System.currentTimeMillis()
             val (convs, msgs, cards) = SeedData.sampleData(now)
@@ -285,16 +296,43 @@ class VelaRepository(
         return newConv
     }
 
+    /** Returns true if [key] (e.g., `"sms:123"` or `"mms:456"`) was already imported. */
+    fun hasDedupKey(key: String): Boolean = synchronized(_dedupKeys) { key in _dedupKeys }
+
+    /**
+     * Flushes conversations and messages to SQLite in a single incremental transaction
+     * (without deleting untouched rows or triggering FK cascade wipes).
+     */
+    fun flushConversationsToDisk(conversationIds: Set<String>? = null) {
+        val db = localDb ?: return
+        val convs = if (conversationIds == null) {
+            _conversations.value
+        } else {
+            _conversations.value.filter { it.id in conversationIds }
+        }
+        val msgs = if (conversationIds == null) {
+            _messagesByConversation.value
+        } else {
+            _messagesByConversation.value.filterKeys { it in conversationIds }
+        }
+        if (convs.isEmpty() && msgs.isEmpty()) return
+        persistScope.launch {
+            runCatching { db.upsertConversationsAndMessages(convs, msgs) }
+        }
+    }
+
     /**
      * Batch-imports historical SMS & MMS/RCS-mirrored messages from Android's Telephony provider.
      * - Preserves both INCOMING and OUTGOING directions.
      * - Never spam-quarantines historical messages already present on the device.
      * - Merges 1:1 SMS and MMS/RCS conversations using canonical phone keys and Android thread IDs.
      * - Rebuilds the offline entity index once at the end of the batch (avoids O(N^2) work).
+     * - Set [persist] = false during chunked streaming imports and call [flushConversationsToDisk] once per pass.
      */
     fun importHistoricalBatch(
         items: List<HistoricalMessageInput>,
-        rebuildIndex: Boolean = true
+        rebuildIndex: Boolean = true,
+        persist: Boolean = true
     ): Pair<Int, Int> {
         if (items.isEmpty()) return 0 to 0
 
@@ -482,7 +520,9 @@ class VelaRepository(
         if (rebuildIndex) {
             rebuildEntityIndex()
         }
-        persistIncrementalConversations(touchedConvIds, includeMessages = true)
+        if (persist) {
+            persistIncrementalConversations(touchedConvIds, includeMessages = true)
+        }
         return imported to skipped
     }
 
@@ -1709,7 +1749,9 @@ class VelaRepository(
             cloudBackupSchedule = runCatching {
                 CloudBackupSchedule.valueOf(p.getString("cloud_backup_schedule", "OFF")!!)
             }.getOrDefault(CloudBackupSchedule.OFF),
-            cloudBackupRetentionCount = p.getInt("cloud_backup_retention", 5)
+            cloudBackupRetentionCount = p.getInt("cloud_backup_retention", 5),
+            initialHistoryImportCompleted = p.getBoolean("initial_history_import_completed", false),
+            initialImportPromptDismissed = p.getBoolean("initial_import_prompt_dismissed", false)
         )
     }
 
@@ -1742,6 +1784,8 @@ class VelaRepository(
             putBoolean("rich_link_previews_enabled", s.richLinkPreviewsEnabled)
             putString("cloud_backup_schedule", s.cloudBackupSchedule.name)
             putInt("cloud_backup_retention", s.cloudBackupRetentionCount)
+            putBoolean("initial_history_import_completed", s.initialHistoryImportCompleted)
+            putBoolean("initial_import_prompt_dismissed", s.initialImportPromptDismissed)
             apply()
         }
     }

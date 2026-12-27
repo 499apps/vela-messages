@@ -13,7 +13,14 @@ import androidx.work.WorkerParameters
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import org.velamessages.app.VelaApplication
 import org.velamessages.app.data.Attachment
 import org.velamessages.app.data.HistoricalMessageInput
@@ -23,6 +30,7 @@ import org.velamessages.app.data.SyncProgress
 import org.velamessages.app.data.canonicalPhoneMatchKey
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -47,25 +55,54 @@ class TelephonySyncWorker(
     companion object {
         private const val MAX_SMS_ROWS = 4000
         private const val MAX_MMS_ROWS = 2000
-        private const val SMS_CHUNK_SIZE = 100
-        private const val MMS_CHUNK_SIZE = 40
+        private const val SMS_CHUNK_SIZE = 250
+        private const val MMS_CHUNK_SIZE = 80
+        private const val MMS_PARALLELISM = 6
         private const val MMS_ADDR_TYPE_FROM = 137
         private const val MMS_ADDR_TYPE_CC = 130
         private const val MMS_ADDR_TYPE_TO = 151
+
+        private data class MmsHeaderRow(
+            val mmsId: Long,
+            val threadId: Long?,
+            val direction: MessageDirection,
+            val sentAtMs: Long,
+            val receivedAtMs: Long,
+            val isRead: Boolean,
+            val subId: Int?
+        )
+
+        private data class RawMmsPart(
+            val partId: Long,
+            val mimeType: String,
+            val rawName: String,
+            val inlineText: String?
+        )
 
         private val importScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val importRunning = AtomicBoolean(false)
 
         /**
-         * Launches an immediate streaming import on `Dispatchers.IO` (zero WorkManager delay).
-         * Safe to call repeatedly — concurrent calls coalesce onto the active run.
+         * Launches an immediate streaming import on `Dispatchers.IO` ONLY when [userApproved] is true.
+         * Strictly one-time: refuses to re-run after [org.velamessages.app.data.AppSettings.initialHistoryImportCompleted]
+         * unless [forceResync] is explicitly requested by the user.
+         *
+         * @return `true` if a new import started, `false` if blocked (unapproved, already completed, or already running).
          */
-        fun startImmediate(context: Context) {
+        fun startImmediate(
+            context: Context,
+            userApproved: Boolean = false,
+            forceResync: Boolean = false
+        ): Boolean {
+            if (!userApproved) return false
             val appContext = context.applicationContext
-            if (!importRunning.compareAndSet(false, true)) {
-                return
-            }
             val app = appContext as? VelaApplication
+            if (app != null && !forceResync && app.repository.settings.value.initialHistoryImportCompleted) {
+                return false
+            }
+            if (!importRunning.compareAndSet(false, true)) {
+                return false
+            }
             app?.repository?.updateSyncProgress(
                 SyncProgress(
                     isRunning = true,
@@ -79,11 +116,12 @@ class TelephonySyncWorker(
                     importRunning.set(false)
                 }
             }
+            return true
         }
 
-        /** Kept for backwards compatibility with existing callers; runs immediately. */
+        /** Guarded no-op wrapper — historical import is strictly user-approved and one-time. */
         fun enqueue(context: Context) {
-            startImmediate(context)
+            startImmediate(context, userApproved = false, forceResync = false)
         }
 
         suspend fun runImport(appContext: Context): Boolean {
@@ -97,9 +135,12 @@ class TelephonySyncWorker(
             }
         }
 
-        private fun runImportInternal(appContext: Context): Boolean {
+        private suspend fun runImportInternal(appContext: Context): Boolean {
             val app = appContext as? VelaApplication ?: return false
             val repo = app.repository
+
+            // Ensure existing SQLite messages & dedup keys are hydrated before checking duplicates
+            repo.isHydrating.first { !it }
 
             val hasReadSms = ContextCompat.checkSelfPermission(
                 appContext,
@@ -130,14 +171,17 @@ class TelephonySyncWorker(
                 .filter { it.isNotEmpty() }
                 .toSet()
 
-            val contactCache = HashMap<String, String?>()
-            val slotCache = HashMap<Int, Int?>()
+            // Bulk preload ALL contacts in ONE single ContentResolver query (eliminates hundreds/thousands of Binder IPCs)
+            val contactCache = ConcurrentHashMap<String, String?>()
+            val contactsPreloaded = if (hasContacts) preloadAllContactNames(appContext, contactCache) else false
+            val slotCache = ConcurrentHashMap<Int, Int>()
 
             fun slotFor(subId: Int?): Int? {
                 if (subId == null) return null
-                return slotCache.getOrPut(subId) {
-                    runCatching { SimHelper.slotIndexForSubscription(appContext, subId) }.getOrNull()
-                }
+                slotCache[subId]?.let { return if (it >= 0) it else null }
+                val resolved = runCatching { SimHelper.slotIndexForSubscription(appContext, subId) }.getOrNull()
+                slotCache[subId] = resolved ?: -1
+                return resolved
             }
 
             var smsTotal = 0
@@ -227,6 +271,11 @@ class TelephonySyncWorker(
                             else -> continue
                         }
                         val androidId = if (idIdx >= 0) cursor.getLong(idIdx) else 0L
+                        // Early dedup short-circuit: zero contact lookup / allocation for already-imported SMS
+                        if (androidId > 0L && repo.hasDedupKey("sms:$androidId")) {
+                            totalSkipped++
+                            continue
+                        }
                         val threadId = if (threadIdx >= 0) cursor.getLong(threadIdx).takeIf { it > 0L } else null
                         val addr = (if (addrIdx >= 0) cursor.getString(addrIdx) else null).orEmpty().ifBlank { "Unknown" }
                         val body = (if (bodyIdx >= 0) cursor.getString(bodyIdx) else null).orEmpty()
@@ -236,7 +285,9 @@ class TelephonySyncWorker(
                         val sentAt = if (rawSent > 0L) normalizeEpochMs(rawSent) else receivedAt
                         val isRead = if (readIdx >= 0) cursor.getInt(readIdx) == 1 else true
                         val subId = if (subIdx >= 0) cursor.getInt(subIdx).takeIf { it >= 0 } else null
-                        val displayName = if (hasContacts) resolveContactName(appContext, addr, contactCache) else null
+                        val displayName = if (hasContacts) {
+                            resolveContactName(appContext, addr, contactCache, contactsPreloaded)
+                        } else null
 
                         chunk.add(
                             HistoricalMessageInput(
@@ -257,7 +308,7 @@ class TelephonySyncWorker(
                         )
 
                         if (chunk.size >= SMS_CHUNK_SIZE) {
-                            val (imp, skp) = repo.importHistoricalBatch(chunk, rebuildIndex = false)
+                            val (imp, skp) = repo.importHistoricalBatch(chunk, rebuildIndex = false, persist = false)
                             totalImported += imp
                             totalSkipped += skp
                             chunk.clear()
@@ -275,28 +326,30 @@ class TelephonySyncWorker(
                     }
 
                     if (chunk.isNotEmpty()) {
-                        val (imp, skp) = repo.importHistoricalBatch(chunk, rebuildIndex = false)
+                        val (imp, skp) = repo.importHistoricalBatch(chunk, rebuildIndex = false, persist = false)
                         totalImported += imp
                         totalSkipped += skp
                         chunk.clear()
-                        repo.updateSyncProgress(
-                            SyncProgress(
-                                isRunning = true,
-                                importedCount = totalImported,
-                                skippedDuplicates = totalSkipped,
-                                scannedCount = totalScanned,
-                                totalCount = maxOf(totalExpected, totalScanned),
-                                statusText = "SMS done ($smsDone) · scanning MMS…"
-                            )
-                        )
                     }
+                    // Single incremental SQLite flush for entire SMS pass
+                    repo.flushConversationsToDisk()
+                    repo.updateSyncProgress(
+                        SyncProgress(
+                            isRunning = true,
+                            importedCount = totalImported,
+                            skippedDuplicates = totalSkipped,
+                            scannedCount = totalScanned,
+                            totalCount = maxOf(totalExpected, totalScanned),
+                            statusText = "SMS done ($smsDone) · scanning MMS…"
+                        )
+                    )
                 }
             } catch (t: Throwable) {
                 firstError = "SMS read failed: ${t.localizedMessage ?: t.javaClass.simpleName}"
             }
 
             // ----------------------------------------------------------------
-            // Pass 2: Stream MMS & Google Messages RCS-mirrored threads
+            // Pass 2: Read light MMS headers -> skip duplicates -> batched parts -> parallel worker pool
             // ----------------------------------------------------------------
             val mmsFullProjection = arrayOf(
                 Telephony.Mms._ID,
@@ -316,6 +369,7 @@ class TelephonySyncWorker(
             )
 
             try {
+                val pendingHeaders = ArrayList<MmsHeaderRow>(minOf(mmsTotal.coerceAtLeast(64), MAX_MMS_ROWS))
                 val mmsCursor = queryWithFallback(
                     appContext,
                     Telephony.Mms.CONTENT_URI,
@@ -336,11 +390,9 @@ class TelephonySyncWorker(
                     val boxIdx = cursor.getColumnIndex(Telephony.Mms.MESSAGE_BOX)
                     val subIdx = cursor.getColumnIndex(Telephony.Mms.SUBSCRIPTION_ID)
 
-                    val chunk = ArrayList<HistoricalMessageInput>(MMS_CHUNK_SIZE)
-                    var mmsDone = 0
-
-                    while (cursor.moveToNext() && mmsDone < MAX_MMS_ROWS) {
-                        mmsDone++
+                    var mmsSeen = 0
+                    while (cursor.moveToNext() && mmsSeen < MAX_MMS_ROWS) {
+                        mmsSeen++
                         totalScanned++
                         val msgBox = if (boxIdx >= 0) cursor.getInt(boxIdx) else Telephony.Mms.MESSAGE_BOX_INBOX
                         val direction = when (msgBox) {
@@ -350,6 +402,11 @@ class TelephonySyncWorker(
                             else -> continue
                         }
                         val mmsId = if (idIdx >= 0) cursor.getLong(idIdx) else continue
+                        // Early dedup short-circuit: ZERO addr/part Binder IPC calls for already-imported MMS
+                        if (repo.hasDedupKey("mms:$mmsId")) {
+                            totalSkipped++
+                            continue
+                        }
                         val threadId = if (threadIdx >= 0) cursor.getLong(threadIdx).takeIf { it > 0L } else null
                         val rawDate = if (dateIdx >= 0) cursor.getLong(dateIdx) else 0L
                         val rawSent = if (dateSentIdx >= 0) cursor.getLong(dateSentIdx) else 0L
@@ -358,74 +415,97 @@ class TelephonySyncWorker(
                         val isRead = if (readIdx >= 0) cursor.getInt(readIdx) == 1 else true
                         val subId = if (subIdx >= 0) cursor.getInt(subIdx).takeIf { it >= 0 } else null
 
-                        val (fromAddr, participants) = loadMmsAddresses(appContext, mmsId, selfKeys)
-                        val (bodyText, attachments) = loadMmsParts(appContext, mmsId)
-                        if (bodyText.isNotBlank() || attachments.isNotEmpty()) {
-                            val cleanParticipants = participants.ifEmpty {
-                                listOfNotNull(fromAddr?.takeIf { it.isNotBlank() }).ifEmpty { listOf("MMS") }
-                            }
-                            val displayName = buildGroupOrContactName(
-                                appContext,
-                                cleanParticipants,
-                                hasContacts,
-                                contactCache
+                        pendingHeaders.add(
+                            MmsHeaderRow(
+                                mmsId = mmsId,
+                                threadId = threadId,
+                                direction = direction,
+                                sentAtMs = sentAt,
+                                receivedAtMs = receivedAt,
+                                isRead = isRead,
+                                subId = subId
                             )
+                        )
+                    }
+                }
 
-                            chunk.add(
-                                HistoricalMessageInput(
-                                    androidMsgId = mmsId,
-                                    androidThreadId = threadId,
-                                    participants = cleanParticipants,
-                                    displayName = displayName,
-                                    senderAddress = if (direction == MessageDirection.OUTGOING) "Me" else (fromAddr ?: cleanParticipants.first()),
-                                    body = bodyText,
-                                    direction = direction,
-                                    transport = MessageTransport.MMS,
-                                    sentAtMs = sentAt,
-                                    receivedAtMs = receivedAt,
-                                    simSubscriptionId = subId,
-                                    simSlot = slotFor(subId),
-                                    isRead = isRead || direction == MessageDirection.OUTGOING,
-                                    attachments = attachments
-                                )
-                            )
+                if (pendingHeaders.isNotEmpty()) {
+                    val semaphore = Semaphore(MMS_PARALLELISM)
+                    var hydratedDone = 0
+                    val totalNewMms = pendingHeaders.size
+
+                    for (batch in pendingHeaders.chunked(MMS_CHUNK_SIZE)) {
+                        // Single batched `mid IN (...)` query for all parts in this batch (OEM fallback if rejected)
+                        val batchedParts = loadMmsPartsBatch(appContext, batch.map { it.mmsId })
+
+                        val hydratedItems = coroutineScope {
+                            batch.map { header ->
+                                async(Dispatchers.IO) {
+                                    semaphore.withPermit {
+                                        val (fromAddr, participants) = loadMmsAddresses(appContext, header.mmsId, selfKeys)
+                                        val (bodyText, attachments) = if (batchedParts != null) {
+                                            materializeMmsParts(appContext, header.mmsId, batchedParts[header.mmsId].orEmpty())
+                                        } else {
+                                            loadMmsParts(appContext, header.mmsId)
+                                        }
+                                        if (bodyText.isBlank() && attachments.isEmpty()) {
+                                            return@withPermit null
+                                        }
+                                        val cleanParticipants = participants.ifEmpty {
+                                            listOfNotNull(fromAddr?.takeIf { it.isNotBlank() }).ifEmpty { listOf("MMS") }
+                                        }
+                                        val displayName = buildGroupOrContactName(
+                                            appContext,
+                                            cleanParticipants,
+                                            hasContacts,
+                                            contactCache,
+                                            contactsPreloaded
+                                        )
+                                        HistoricalMessageInput(
+                                            androidMsgId = header.mmsId,
+                                            androidThreadId = header.threadId,
+                                            participants = cleanParticipants,
+                                            displayName = displayName,
+                                            senderAddress = if (header.direction == MessageDirection.OUTGOING) "Me"
+                                            else (fromAddr ?: cleanParticipants.first()),
+                                            body = bodyText,
+                                            direction = header.direction,
+                                            transport = MessageTransport.MMS,
+                                            sentAtMs = header.sentAtMs,
+                                            receivedAtMs = header.receivedAtMs,
+                                            simSubscriptionId = header.subId,
+                                            simSlot = slotFor(header.subId),
+                                            isRead = header.isRead || header.direction == MessageDirection.OUTGOING,
+                                            attachments = attachments
+                                        )
+                                    }
+                                }
+                            }.awaitAll().filterNotNull()
                         }
 
-                        if (chunk.size >= MMS_CHUNK_SIZE) {
-                            val (imp, skp) = repo.importHistoricalBatch(chunk, rebuildIndex = false)
+                        hydratedDone += batch.size
+                        if (hydratedItems.isNotEmpty()) {
+                            val (imp, skp) = repo.importHistoricalBatch(
+                                hydratedItems,
+                                rebuildIndex = false,
+                                persist = false
+                            )
                             totalImported += imp
                             totalSkipped += skp
-                            chunk.clear()
-                            repo.updateSyncProgress(
-                                SyncProgress(
-                                    isRunning = true,
-                                    importedCount = totalImported,
-                                    skippedDuplicates = totalSkipped,
-                                    scannedCount = totalScanned,
-                                    totalCount = maxOf(totalExpected, totalScanned),
-                                    statusText = "Scanning MMS & media ($mmsDone / ${maxOf(mmsTotal, mmsDone)}) · $totalImported added…"
-                                )
-                            )
-                        } else if (mmsDone % 20 == 0) {
-                            repo.updateSyncProgress(
-                                SyncProgress(
-                                    isRunning = true,
-                                    importedCount = totalImported,
-                                    skippedDuplicates = totalSkipped,
-                                    scannedCount = totalScanned,
-                                    totalCount = maxOf(totalExpected, totalScanned),
-                                    statusText = "Scanning MMS & media ($mmsDone / ${maxOf(mmsTotal, mmsDone)}) · $totalImported added…"
-                                )
-                            )
                         }
+                        repo.updateSyncProgress(
+                            SyncProgress(
+                                isRunning = true,
+                                importedCount = totalImported,
+                                skippedDuplicates = totalSkipped,
+                                scannedCount = totalScanned,
+                                totalCount = maxOf(totalExpected, totalScanned),
+                                statusText = "Importing MMS & media ($hydratedDone / $totalNewMms new · ${MMS_PARALLELISM}× parallel)…"
+                            )
+                        )
                     }
-
-                    if (chunk.isNotEmpty()) {
-                        val (imp, skp) = repo.importHistoricalBatch(chunk, rebuildIndex = false)
-                        totalImported += imp
-                        totalSkipped += skp
-                        chunk.clear()
-                    }
+                    // Single incremental SQLite flush for entire MMS pass
+                    repo.flushConversationsToDisk()
                 }
             } catch (t: Throwable) {
                 val msg = "MMS read failed: ${t.localizedMessage ?: t.javaClass.simpleName}"
@@ -433,7 +513,7 @@ class TelephonySyncWorker(
             }
 
             // ----------------------------------------------------------------
-            // Pass 3: Single final index rebuild for rotary search & previews
+            // Pass 3: Single final index rebuild off main thread for rotary search & previews
             // ----------------------------------------------------------------
             repo.updateSyncProgress(
                 SyncProgress(
@@ -445,7 +525,7 @@ class TelephonySyncWorker(
                     statusText = "Indexing photos, videos, files & addresses…"
                 )
             )
-            runCatching { repo.rebuildEntityIndex() }
+            runCatching { withContext(Dispatchers.Default) { repo.rebuildEntityIndex() } }
 
             val finalStatus = when {
                 firstError != null && totalImported == 0 -> firstError
@@ -464,7 +544,16 @@ class TelephonySyncWorker(
                     completedAtMs = System.currentTimeMillis()
                 )
             )
-            return firstError == null || totalImported > 0
+            val succeeded = firstError == null || totalImported > 0
+            if (succeeded) {
+                repo.updateSettings {
+                    it.copy(
+                        initialHistoryImportCompleted = true,
+                        initialImportPromptDismissed = true
+                    )
+                }
+            }
+            return succeeded
         }
 
         private fun queryCount(appContext: Context, uri: Uri, cap: Int): Int {
@@ -603,14 +692,123 @@ class TelephonySyncWorker(
             else -> "bin"
         }
 
+        private fun loadMmsPartsBatch(
+            appContext: Context,
+            mmsIds: List<Long>
+        ): Map<Long, List<RawMmsPart>>? {
+            if (mmsIds.isEmpty()) return emptyMap()
+            return runCatching {
+                val grouped = HashMap<Long, MutableList<RawMmsPart>>(mmsIds.size)
+                val placeholders = mmsIds.joinToString(",") { "?" }
+                val args = mmsIds.map { it.toString() }.toTypedArray()
+                val partUri = Uri.parse("content://mms/part")
+                appContext.contentResolver.query(
+                    partUri,
+                    arrayOf("mid", "_id", "ct", "name", "cl", "text"),
+                    "mid IN ($placeholders)",
+                    args,
+                    null
+                )?.use { c ->
+                    val midIdx = c.getColumnIndex("mid")
+                    val idIdx = c.getColumnIndex("_id")
+                    val ctIdx = c.getColumnIndex("ct")
+                    val nameIdx = c.getColumnIndex("name")
+                    val clIdx = c.getColumnIndex("cl")
+                    val textIdx = c.getColumnIndex("text")
+                    while (c.moveToNext()) {
+                        val mid = if (midIdx >= 0) c.getLong(midIdx) else continue
+                        val partId = if (idIdx >= 0) c.getLong(idIdx) else continue
+                        val mime = (if (ctIdx >= 0) c.getString(ctIdx) else null).orEmpty().lowercase()
+                        if (mime.isEmpty() || mime == "application/smil") continue
+                        val rawName = (if (nameIdx >= 0) c.getString(nameIdx) else null)
+                            ?.takeIf { it.isNotBlank() }
+                            ?: (if (clIdx >= 0) c.getString(clIdx) else null)?.takeIf { it.isNotBlank() }
+                            ?: "mms_${partId}.${extensionForMime(mime)}"
+                        val inline = if (textIdx >= 0) c.getString(textIdx) else null
+                        grouped.getOrPut(mid) { ArrayList(2) }.add(
+                            RawMmsPart(
+                                partId = partId,
+                                mimeType = mime,
+                                rawName = rawName,
+                                inlineText = inline
+                            )
+                        )
+                    }
+                }
+                grouped
+            }.getOrNull()
+        }
+
+        private fun materializeMmsParts(
+            appContext: Context,
+            mmsId: Long,
+            rawParts: List<RawMmsPart>
+        ): Pair<String, List<Attachment>> {
+            if (rawParts.isEmpty()) return "" to emptyList()
+            val textParts = mutableListOf<String>()
+            val attachments = mutableListOf<Attachment>()
+            for (part in rawParts) {
+                if (part.mimeType == "text/plain") {
+                    val content = part.inlineText?.takeIf { it.isNotEmpty() }
+                        ?: readPartStream(appContext, part.partId)
+                    if (!content.isNullOrBlank()) textParts.add(content.trim())
+                } else {
+                    attachments.add(
+                        Attachment(
+                            id = "mms_part_${part.partId}",
+                            messageId = "mms_$mmsId",
+                            mimeType = part.mimeType,
+                            fileName = part.rawName,
+                            localUri = "content://mms/part/${part.partId}",
+                            byteSize = 0L
+                        )
+                    )
+                }
+            }
+            return textParts.joinToString("\n") to attachments
+        }
+
+        private fun preloadAllContactNames(
+            appContext: Context,
+            cache: ConcurrentHashMap<String, String?>
+        ): Boolean {
+            return runCatching {
+                appContext.contentResolver.query(
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    arrayOf(
+                        ContactsContract.CommonDataKinds.Phone.NUMBER,
+                        ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME
+                    ),
+                    null,
+                    null,
+                    null
+                )?.use { c ->
+                    val numIdx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                    val nameIdx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                    while (c.moveToNext()) {
+                        val number = (if (numIdx >= 0) c.getString(numIdx) else null)?.trim().orEmpty()
+                        val name = (if (nameIdx >= 0) c.getString(nameIdx) else null)?.trim()
+                        if (number.isEmpty() || name.isNullOrEmpty()) continue
+                        val key = canonicalPhoneMatchKey(number)
+                        if (key.isNotEmpty()) {
+                            cache.putIfAbsent(key, name)
+                        }
+                    }
+                }
+                true
+            }.getOrDefault(false)
+        }
+
         private fun resolveContactName(
             appContext: Context,
             address: String,
-            cache: MutableMap<String, String?>
+            cache: ConcurrentHashMap<String, String?>,
+            preloaded: Boolean
         ): String? {
             val key = canonicalPhoneMatchKey(address)
             if (key.isEmpty() || address.any { it.isLetter() }) return null
-            if (cache.containsKey(key)) return cache[key]
+            cache[key]?.let { return it }
+            if (preloaded) return null
             val name = runCatching {
                 val lookupUri = Uri.withAppendedPath(
                     ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
@@ -626,7 +824,7 @@ class TelephonySyncWorker(
                     if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null
                 }
             }.getOrNull()
-            cache[key] = name
+            if (name != null) cache[key] = name
             return name
         }
 
@@ -634,13 +832,16 @@ class TelephonySyncWorker(
             appContext: Context,
             participants: List<String>,
             hasContacts: Boolean,
-            cache: MutableMap<String, String?>
+            cache: ConcurrentHashMap<String, String?>,
+            preloaded: Boolean
         ): String? {
             val names = participants.map { p ->
-                if (hasContacts) resolveContactName(appContext, p, cache) ?: p else p
+                if (hasContacts) resolveContactName(appContext, p, cache, preloaded) ?: p else p
             }
             return when {
-                participants.size == 1 -> if (hasContacts) resolveContactName(appContext, participants.first(), cache) else null
+                participants.size == 1 -> if (hasContacts) {
+                    resolveContactName(appContext, participants.first(), cache, preloaded)
+                } else null
                 names.size <= 3 -> names.joinToString(", ")
                 else -> "${names.take(2).joinToString(", ")} & ${names.size - 2} more"
             }

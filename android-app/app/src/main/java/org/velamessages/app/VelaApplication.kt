@@ -1,9 +1,6 @@
 package org.velamessages.app
 
-import android.Manifest
 import android.app.Application
-import android.content.pm.PackageManager
-import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,7 +16,6 @@ import org.velamessages.app.platform.notifications.VelaNotificationManager
 import org.velamessages.app.platform.rcs.AndroidSipDelegateBridge
 import org.velamessages.app.platform.telephony.MmsDownloadedReceiver
 import org.velamessages.app.platform.telephony.SimHelper
-import org.velamessages.app.platform.telephony.TelephonySyncWorker
 
 class VelaApplication : Application() {
 
@@ -106,12 +102,6 @@ class VelaApplication : Application() {
         UnreadReminderWorker.schedulePeriodic(this)
         ScheduledMessageWorker.schedulePeriodic(this)
         CloudBackupWorker.schedule(this, repository.settings.value.cloudBackupSchedule)
-
-        // Automatically import real SMS history on release builds when permission is already granted
-        if (!BuildConfig.DEBUG &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
-        ) {
-            TelephonySyncWorker.startImmediate(this)
-        }
+        // NOTE: Historical SMS/MMS import is strictly one-time and user-approved (never auto-run on launch).
     }
 }

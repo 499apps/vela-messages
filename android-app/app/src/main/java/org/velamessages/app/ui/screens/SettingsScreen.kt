@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -35,6 +36,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -78,6 +80,7 @@ fun SettingsScreen(
     val syncProgress by repository.syncProgress.collectAsState()
     var vaultPass by remember { mutableStateOf("") }
     var showFeedbackDialog by remember { mutableStateOf(false) }
+    var showRescanConfirmDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -337,7 +340,13 @@ fun SettingsScreen(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("History & Transports", fontWeight = FontWeight.Bold)
                     Text(
-                        syncProgress.errorMessage ?: syncProgress.statusText,
+                        when {
+                            syncProgress.errorMessage != null -> syncProgress.errorMessage!!
+                            syncProgress.isRunning -> syncProgress.statusText
+                            settings.initialHistoryImportCompleted ->
+                                "One-time history import completed. New SMS/MMS arrive automatically."
+                            else -> "One-time import has not run yet. Tap below whenever you're ready."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (syncProgress.errorMessage != null) MaterialTheme.colorScheme.error
                         else MaterialTheme.colorScheme.onSurfaceVariant
@@ -353,17 +362,38 @@ fun SettingsScreen(
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         }
                     }
-                    Button(
-                        enabled = !syncProgress.isRunning,
-                        onClick = { TelephonySyncWorker.startImmediate(context) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            if (syncProgress.isRunning) "Importing Messages…" else "Sync Android SMS History",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    if (!settings.initialHistoryImportCompleted) {
+                        Button(
+                            enabled = !syncProgress.isRunning,
+                            onClick = {
+                                TelephonySyncWorker.startImmediate(context, userApproved = true, forceResync = false)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_import_history_button")
+                        ) {
+                            Text(
+                                if (syncProgress.isRunning) "Importing Messages…" else "Import Android SMS History (One-Time)",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    } else {
+                        OutlinedButton(
+                            enabled = !syncProgress.isRunning,
+                            onClick = { showRescanConfirmDialog = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_reimport_history_button")
+                        ) {
+                            Text(
+                                if (syncProgress.isRunning) "Re-scanning Messages…" else "Re-scan for Missing Messages",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -430,6 +460,33 @@ fun SettingsScreen(
 
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    if (showRescanConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showRescanConfirmDialog = false },
+            title = { Text("Re-scan device SMS & MMS?") },
+            text = {
+                Text(
+                    "Your one-time import already finished and new messages arrive automatically. Re-scanning only adds any missing older messages and skips duplicates."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showRescanConfirmDialog = false
+                        TelephonySyncWorker.startImmediate(context, userApproved = true, forceResync = true)
+                    }
+                ) {
+                    Text("Confirm Re-scan")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRescanConfirmDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (showFeedbackDialog) {

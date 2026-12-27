@@ -1,0 +1,4 @@
+Import & Gesture Improvements (v1.2.4):
+- History import is now strictly one-time & user-approved (no automatic re-imports on app open; existing libraries auto-migrated)
+- Much faster multi-threaded import: bulk contact preload, early duplicate skip, batched MMS parts & 6x parallel hydration
+- Clean bubble gestures: long-press opens only emoji reactions, double-tap enters text selection, tap blank space to deselect

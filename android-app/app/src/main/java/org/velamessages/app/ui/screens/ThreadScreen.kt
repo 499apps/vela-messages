@@ -30,6 +30,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.content.MediaType
@@ -42,6 +43,7 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -145,6 +147,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -380,6 +383,9 @@ fun ThreadScreen(
     var threadRotaryOpen by remember { mutableStateOf(false) }
     var threadBucketQuery by remember { mutableStateOf("") }
     var reactionTargetMessage by remember { mutableStateOf<Message?>(null) }
+    var textSelectionMessageId by remember(conversationId) { mutableStateOf<String?>(null) }
+    val focusManager = LocalFocusManager.current
+    val viewForHaptics = LocalView.current
     var replyTargetMessage by remember(conversationId) { mutableStateOf<Message?>(null) }
     var infoTargetMessage by remember { mutableStateOf<Message?>(null) }
     var forwardTargetMessage by remember { mutableStateOf<Message?>(null) }
@@ -708,12 +714,17 @@ fun ThreadScreen(
     val activeUndo = pendingUndo.values.firstOrNull { it.conversationId == conversationId }
 
     BackHandler(
-        enabled = previewTargetEntity != null ||
+        enabled = textSelectionMessageId != null ||
+            previewTargetEntity != null ||
             threadRotaryOpen ||
             infoTargetMessage != null ||
             activeThreadBucket != IndexBucket.CHATS
     ) {
         when {
+            textSelectionMessageId != null -> {
+                textSelectionMessageId = null
+                focusManager.clearFocus()
+            }
             previewTargetEntity != null -> previewTargetEntity = null
             threadRotaryOpen -> threadRotaryOpen = false
             infoTargetMessage != null -> infoTargetMessage = null
@@ -1614,6 +1625,20 @@ fun ThreadScreen(
             ThemeMode.DARK -> true
             ThemeMode.LIGHT -> false
         }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("thread_blank_space")
+                .clickable(
+                    enabled = textSelectionMessageId != null,
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {
+                        textSelectionMessageId = null
+                        focusManager.clearFocus()
+                    }
+                )
+        ) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -1751,9 +1776,19 @@ fun ThreadScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .offset { IntOffset(swipeOffset.value.roundToInt(), 0) },
+                        .offset { IntOffset(swipeOffset.value.roundToInt(), 0) }
+                        .clickable(
+                            enabled = textSelectionMessageId != null,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {
+                                textSelectionMessageId = null
+                                focusManager.clearFocus()
+                            }
+                        ),
                     horizontalAlignment = if (isOut) Alignment.End else Alignment.Start
                 ) {
+                    val isTextSelectionActive = textSelectionMessageId == msg.id
                     val bubbleShape = RoundedCornerShape(
                         topStart = if (!isOut && sameSenderPrev) 6.dp else 18.dp,
                         topEnd = if (isOut && sameSenderPrev) 6.dp else 18.dp,
@@ -1767,6 +1802,11 @@ fun ThreadScreen(
                             .padding(bottom = if (groupReactions.isNotEmpty()) 14.dp else 0.dp)
                             .widthIn(max = if (group.mergedAttachments.isNotEmpty()) 316.dp else 284.dp)
                             .background(bubbleColor, bubbleShape)
+                            .then(
+                                if (isTextSelectionActive) {
+                                    Modifier.border(1.5.dp, Color(0xFF38BDF8), bubbleShape)
+                                } else Modifier
+                            )
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)) {
                             if (quotedMessage != null) {
@@ -1858,11 +1898,114 @@ fun ThreadScreen(
                                     modifier = Modifier.padding(bottom = if (group.captionText.isNotEmpty()) 6.dp else 0.dp)
                                 )
                             }
+                            if (isTextSelectionActive && group.captionText.isNotEmpty()) {
+                                // Text-selection mode (entered via double-tap): SelectionContainer owns long-press & drag cleanly.
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("text_selection_active_hint"),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Long-press words to select",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = textColor.copy(alpha = 0.78f),
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = "Done",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isOut) Color.White else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier
+                                                .clickable {
+                                                    textSelectionMessageId = null
+                                                    focusManager.clearFocus()
+                                                }
+                                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                                .testTag("text_selection_done_button")
+                                        )
+                                    }
+                                    SelectionContainer {
+                                        Text(
+                                            text = group.captionText,
+                                            color = textColor,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            modifier = Modifier.testTag("selectable_message_text_${msg.id}")
+                                        )
+                                    }
+                                    val linkEntity = remember(bubbleEntities) {
+                                        bubbleEntities.firstOrNull { it.bucket == IndexBucket.LINKS }
+                                    }
+                                    if (linkEntity != null) {
+                                        var richPreview by remember(linkEntity.value, settings.richLinkPreviewsEnabled) {
+                                            mutableStateOf<RichLinkPreview?>(null)
+                                        }
+                                        LaunchedEffect(linkEntity.value, settings.richLinkPreviewsEnabled) {
+                                            if (settings.richLinkPreviewsEnabled) {
+                                                richPreview = LinkMetadataFetcher.fetchIfEnabled(linkEntity.value, true)
+                                            }
+                                        }
+                                        BubbleLinkPreviewCard(
+                                            url = linkEntity.value,
+                                            richPreview = richPreview,
+                                            isOutgoing = isOut,
+                                            onClick = { launchExternalEntityAction(linkEntity) },
+                                            modifier = Modifier.padding(top = 6.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = formatShortTime(msg.timestamps.sentAtMs),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = textColor.copy(alpha = 0.72f)
+                                        )
+                                        if (msg.timestamps.wasDelayed()) {
+                                            Text(
+                                                text = "· delayed",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isOut) textColor.copy(alpha = 0.8f) else Color(0xFFF59E0B)
+                                            )
+                                        }
+                                        if (msg.isStarred) {
+                                            Icon(
+                                                Icons.Default.Star,
+                                                contentDescription = "Starred",
+                                                tint = Color(0xFFF59E0B),
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
+                                        if (isOut) {
+                                            val (icon, tint) = when (msg.status) {
+                                                MessageStatus.DISPLAYED -> Icons.Default.DoneAll to Color(0xFF6EE7B7)
+                                                MessageStatus.DELIVERED -> Icons.Default.DoneAll to textColor.copy(alpha = 0.88f)
+                                                MessageStatus.SENT -> Icons.Default.Check to textColor.copy(alpha = 0.88f)
+                                                MessageStatus.PENDING_DELAY -> Icons.Default.Schedule to textColor.copy(alpha = 0.88f)
+                                                else -> Icons.Default.Check to textColor.copy(alpha = 0.55f)
+                                            }
+                                            Icon(icon, null, tint = tint, modifier = Modifier.size(14.dp))
+                                        }
+                                    }
+                                }
+                            } else {
                             Column(
                                 modifier = Modifier
+                                    .testTag("message_bubble_${msg.id}")
                                     .combinedClickable(
                                         onClick = {
-                                            if (selectedMessageIds.isNotEmpty()) {
+                                            if (textSelectionMessageId != null) {
+                                                textSelectionMessageId = null
+                                                focusManager.clearFocus()
+                                            } else if (selectedMessageIds.isNotEmpty()) {
                                                 selectedMessageIds = if (msg.id in selectedMessageIds) {
                                                     selectedMessageIds - msg.id
                                                 } else {
@@ -1872,18 +2015,27 @@ fun ThreadScreen(
                                                 infoTargetMessage = msg
                                             }
                                         },
-                                        onLongClick = { reactionTargetMessage = msg }
+                                        onDoubleClick = {
+                                            if (group.captionText.isNotEmpty()) {
+                                                viewForHaptics.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                reactionTargetMessage = null
+                                                textSelectionMessageId = msg.id
+                                            }
+                                        },
+                                        onLongClick = {
+                                            textSelectionMessageId = null
+                                            focusManager.clearFocus()
+                                            reactionTargetMessage = msg
+                                        }
                                     )
                             ) {
                                 if (group.captionText.isNotEmpty()) {
-                                    // Partial text selection inside bubbles
-                                    SelectionContainer {
-                                        Text(
-                                            text = group.captionText,
-                                            color = textColor,
-                                            style = MaterialTheme.typography.bodyLarge
-                                        )
-                                    }
+                                    // Plain Text in default state so long-press opens ONLY emoji reactions with zero selection conflict.
+                                    Text(
+                                        text = group.captionText,
+                                        color = textColor,
+                                        style = MaterialTheme.typography.bodyLarge
+                                    )
                                 }
                                 val linkEntity = remember(bubbleEntities) {
                                     bubbleEntities.firstOrNull { it.bucket == IndexBucket.LINKS }
@@ -1941,6 +2093,7 @@ fun ThreadScreen(
                                         Icon(icon, null, tint = tint, modifier = Modifier.size(14.dp))
                                     }
                                 }
+                            }
                             }
                         }
                     }
@@ -2031,6 +2184,7 @@ fun ThreadScreen(
                 }
                 }
             }
+        }
         }
         }
 
