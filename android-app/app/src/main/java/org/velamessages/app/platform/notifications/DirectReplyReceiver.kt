@@ -83,6 +83,9 @@ class DirectReplyReceiver : BroadcastReceiver() {
         }
 
         repo.markConversationRead(conv.id)
+        NotificationManagerCompat.from(context).cancel(
+            VelaNotificationManager.reminderNotificationId(conv.id)
+        )
         updateNotificationWithConfirmation(context, notifId, conv.title, replyText)
     }
 

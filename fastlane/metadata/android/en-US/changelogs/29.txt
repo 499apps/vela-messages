@@ -1,0 +1,4 @@
+Vela Messages v1.2.15 — Auto-Dismiss Notifications When Read:
+• Opening or reading a conversation in Vela immediately clears both its incoming message notification and unread reminder from the status bar.
+• Suppresses duplicate alerts while you are actively viewing that thread and resumes normal notifications once you leave.
+• Also dismisses notifications when marking read, archiving, deleting, blocking spam, or using Mark Read / Copy OTP / Direct Reply actions.

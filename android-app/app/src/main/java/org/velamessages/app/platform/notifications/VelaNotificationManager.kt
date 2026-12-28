@@ -34,6 +34,23 @@ object VelaNotificationManager {
     const val EXTRA_OTP_CODE = "extra_otp_code"
     const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
 
+    /** Conversation ID currently open and resumed in the foreground, or null. */
+    @Volatile
+    var activeConversationId: String? = null
+
+    fun incomingNotificationId(conversationId: String): Int = conversationId.hashCode()
+
+    fun reminderNotificationId(conversationId: String): Int = ("rem_$conversationId").hashCode()
+
+    fun cancelConversationNotifications(context: Context, conversationId: String) {
+        if (conversationId.isBlank()) return
+        runCatching {
+            val nm = NotificationManagerCompat.from(context)
+            nm.cancel(incomingNotificationId(conversationId))
+            nm.cancel(reminderNotificationId(conversationId))
+        }
+    }
+
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
 
@@ -158,11 +175,12 @@ object VelaNotificationManager {
         isMuted: Boolean = false,
         nowMs: Long = System.currentTimeMillis()
     ) {
+        if (activeConversationId == conversationId) return
         if (shouldSuppressAlert(settings, isMuted = isMuted, nowMs = nowMs)) return
         if (!canPostNotifications(context)) return
         ensureChannels(context)
 
-        val notifId = conversationId.hashCode()
+        val notifId = incomingNotificationId(conversationId)
         val channelId = when {
             isVaultLocked -> CHANNEL_VAULT
             otpCode != null -> CHANNEL_OTP
@@ -291,10 +309,11 @@ object VelaNotificationManager {
         settings: AppSettings? = null,
         nowMs: Long = System.currentTimeMillis()
     ) {
+        if (activeConversationId == conversationId) return
         if (shouldSuppressAlert(settings, isMuted = false, nowMs = nowMs)) return
         if (!canPostNotifications(context)) return
         ensureChannels(context)
-        val notifId = ("rem_$conversationId").hashCode()
+        val notifId = reminderNotificationId(conversationId)
         val builder = NotificationCompat.Builder(context, CHANNEL_REMINDERS)
             .setSmallIcon(android.R.drawable.sym_action_chat)
             .setContentTitle("Unread: ${if (isVaultLocked) "Locked chat" else title}")

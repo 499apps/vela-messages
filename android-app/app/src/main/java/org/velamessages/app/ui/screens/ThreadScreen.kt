@@ -13,6 +13,10 @@ import android.view.HapticFeedbackConstants
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import org.velamessages.app.platform.notifications.VelaNotificationManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -691,8 +695,40 @@ fun ThreadScreen(
         groupConsecutiveMediaMessages(visibleMessages)
     }
 
-    LaunchedEffect(conversationId) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, conversationId) {
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            VelaNotificationManager.activeConversationId = conversationId
+            repository.markConversationRead(conversationId)
+            VelaNotificationManager.cancelConversationNotifications(context, conversationId)
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    VelaNotificationManager.activeConversationId = conversationId
+                    repository.markConversationRead(conversationId)
+                    VelaNotificationManager.cancelConversationNotifications(context, conversationId)
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    if (VelaNotificationManager.activeConversationId == conversationId) {
+                        VelaNotificationManager.activeConversationId = null
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            if (VelaNotificationManager.activeConversationId == conversationId) {
+                VelaNotificationManager.activeConversationId = null
+            }
+        }
+    }
+
+    LaunchedEffect(conversationId, allMessages.size) {
         repository.markConversationRead(conversationId)
+        VelaNotificationManager.cancelConversationNotifications(context, conversationId)
     }
 
     LaunchedEffect(conversationId, newestFirst, displayGroups.isEmpty()) {

@@ -12,7 +12,8 @@ class MarkReadReceiver : BroadcastReceiver() {
         val notifId = intent.getIntExtra(VelaNotificationManager.EXTRA_NOTIFICATION_ID, -1)
 
         (context.applicationContext as? VelaApplication)?.repository?.markConversationRead(convId)
-        if (notifId != -1) {
+        VelaNotificationManager.cancelConversationNotifications(context, convId)
+        if (notifId != -1 && notifId != VelaNotificationManager.incomingNotificationId(convId)) {
             NotificationManagerCompat.from(context).cancel(notifId)
         }
     }

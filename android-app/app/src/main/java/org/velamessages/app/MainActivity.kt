@@ -93,6 +93,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        VelaNotificationManager.activeConversationId = null
         // Auto-lock Vault & zeroize in-memory Vault key whenever the app moves to background
         (application as? VelaApplication)?.repository?.lockVault()
     }
@@ -107,6 +108,7 @@ class MainActivity : FragmentActivity() {
         if (intent == null) return
         val fromNotif = intent.getStringExtra(VelaNotificationManager.EXTRA_CONVERSATION_ID)
         if (!fromNotif.isNullOrBlank()) {
+            VelaNotificationManager.cancelConversationNotifications(this, fromNotif)
             initialConversationId.value = fromNotif
             return
         }

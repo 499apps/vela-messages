@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.velamessages.app.BuildConfig
+import org.velamessages.app.platform.notifications.VelaNotificationManager
 import org.velamessages.app.platform.security.VelaVaultCrypto
 import java.util.Calendar
 import java.util.UUID
@@ -29,7 +30,8 @@ class VelaRepository(
     seedSampleData: Boolean = true,
     private val localDb: VelaLocalDatabase? = null,
     asyncInit: Boolean = false,
-    private val backgroundBootstrap: (() -> Unit)? = null
+    private val backgroundBootstrap: (() -> Unit)? = null,
+    private val onDismissConversationNotification: ((String) -> Unit)? = null
 ) {
     private val _conversations = MutableStateFlow<List<Conversation>>(emptyList())
     val conversations: StateFlow<List<Conversation>> = _conversations.asStateFlow()
@@ -745,19 +747,35 @@ class VelaRepository(
         when (action) {
             SwipeAction.NONE -> Unit
             SwipeAction.ARCHIVE -> {
+                var archivedNow = false
                 _conversations.update { list ->
-                    list.map { if (it.id == conversationId) it.copy(isArchived = !it.isArchived) else it }
+                    list.map {
+                        if (it.id == conversationId) {
+                            val next = !it.isArchived
+                            archivedNow = next
+                            it.copy(isArchived = next)
+                        } else it
+                    }
+                }
+                if (archivedNow) {
+                    onDismissConversationNotification?.invoke(conversationId)
                 }
                 persistIncrementalConversations(setOf(conversationId))
             }
             SwipeAction.DELETE -> softDeleteConversation(conversationId)
             SwipeAction.MARK_READ_UNREAD -> {
+                var markedReadNow = false
                 _conversations.update { list ->
                     list.map {
                         if (it.id == conversationId) {
-                            it.copy(unreadCount = if (it.unreadCount > 0) 0 else 1)
+                            val nextUnread = if (it.unreadCount > 0) 0 else 1
+                            markedReadNow = nextUnread == 0
+                            it.copy(unreadCount = nextUnread)
                         } else it
                     }
+                }
+                if (markedReadNow) {
+                    onDismissConversationNotification?.invoke(conversationId)
                 }
                 persistIncrementalConversations(setOf(conversationId))
             }
@@ -839,6 +857,7 @@ class VelaRepository(
             val msgs = map[conversationId] ?: return@update map
             map + (conversationId to msgs.map { it.copy(isRead = true) })
         }
+        onDismissConversationNotification?.invoke(conversationId)
         persistIncrementalConversations(setOf(conversationId), includeMessages = true)
     }
 
@@ -848,6 +867,7 @@ class VelaRepository(
             list.map { if (it.id == conversationId) it.copy(deletedAtMs = now, isPinned = false) else it }
         }
         removeEntitiesForConversations(setOf(conversationId))
+        onDismissConversationNotification?.invoke(conversationId)
         persistIncrementalConversations(setOf(conversationId))
     }
 
@@ -1979,6 +1999,7 @@ class VelaRepository(
                 } else it
             }
         }
+        onDismissConversationNotification?.invoke(conversationId)
         persistIncrementalConversations(setOf(conversationId))
     }
 
@@ -2220,6 +2241,9 @@ class VelaRepository(
                 asyncInit = true,
                 backgroundBootstrap = {
                     adapter.attachRustEngine(dbPath)
+                },
+                onDismissConversationNotification = { convId ->
+                    VelaNotificationManager.cancelConversationNotifications(appCtx, convId)
                 }
             ).also { it.attachVaultPrefs(vaultPrefs) }
         }

@@ -32,6 +32,9 @@ class OtpCopyReceiver : BroadcastReceiver() {
         if (convId != null && repo?.settings?.value?.otpCopyAutoMarkRead != false) {
             repo?.markConversationRead(convId)
         }
+        if (convId != null) {
+            VelaNotificationManager.cancelConversationNotifications(context, convId)
+        }
         if (notifId != -1) {
             NotificationManagerCompat.from(context).cancel(notifId)
         }

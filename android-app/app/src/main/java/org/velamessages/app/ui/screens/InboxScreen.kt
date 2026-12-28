@@ -125,6 +125,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.fragment.app.FragmentActivity
+import org.velamessages.app.platform.notifications.VelaNotificationManager
 import org.velamessages.app.data.Conversation
 import org.velamessages.app.data.DeviceContact
 import org.velamessages.app.data.InboxCategory
@@ -404,6 +405,12 @@ fun InboxScreen(
             context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")))
         } else {
             repository.applySwipeAction(conv.id, action)
+            if ((action == SwipeAction.ARCHIVE && !conv.isArchived) ||
+                action == SwipeAction.DELETE ||
+                (action == SwipeAction.MARK_READ_UNREAD && conv.unreadCount > 0)
+            ) {
+                VelaNotificationManager.cancelConversationNotifications(context, conv.id)
+            }
             if (action == SwipeAction.ARCHIVE || action == SwipeAction.DELETE) {
                 scope.launch {
                     val res = snackbarHostState.showSnackbar(
@@ -439,7 +446,10 @@ fun InboxScreen(
                         IconButton(
                             onClick = {
                                 val targets = selectedConvIds.toList()
-                                targets.forEach { repository.markConversationAsSpam(it) }
+                                targets.forEach {
+                                    repository.markConversationAsSpam(it)
+                                    VelaNotificationManager.cancelConversationNotifications(context, it)
+                                }
                                 selectedConvIds = emptySet()
                                 scope.launch {
                                     snackbarHostState.showSnackbar(
@@ -461,15 +471,29 @@ fun InboxScreen(
                             selectedConvIds = emptySet()
                         }) { Icon(Icons.Default.PushPin, contentDescription = "Pin selected") }
                         IconButton(onClick = {
+                            val targets = selectedConvIds.toList()
                             repository.bulkApplyConversations(selectedConvIds, SwipeAction.MARK_READ_UNREAD)
+                            targets.forEach { convId ->
+                                if (allConversations.firstOrNull { it.id == convId }?.let { it.unreadCount > 0 } == true) {
+                                    VelaNotificationManager.cancelConversationNotifications(context, convId)
+                                }
+                            }
                             selectedConvIds = emptySet()
                         }) { Icon(Icons.Default.MarkEmailRead, contentDescription = "Mark selected read") }
                         IconButton(onClick = {
+                            val targets = selectedConvIds.toList()
                             repository.bulkApplyConversations(selectedConvIds, SwipeAction.ARCHIVE)
+                            targets.forEach { convId ->
+                                if (allConversations.firstOrNull { it.id == convId }?.isArchived == false) {
+                                    VelaNotificationManager.cancelConversationNotifications(context, convId)
+                                }
+                            }
                             selectedConvIds = emptySet()
                         }) { Icon(Icons.Default.Archive, contentDescription = "Archive selected") }
                         IconButton(onClick = {
+                            val targets = selectedConvIds.toList()
                             repository.bulkApplyConversations(selectedConvIds, SwipeAction.DELETE)
+                            targets.forEach { VelaNotificationManager.cancelConversationNotifications(context, it) }
                             selectedConvIds = emptySet()
                         }) { Icon(Icons.Default.Delete, contentDescription = "Delete selected") }
                     }
@@ -1511,6 +1535,7 @@ fun InboxScreen(
                         onClick = {
                             val prevCategory = conv.category
                             repository.markConversationAsSpam(conv.id)
+                            VelaNotificationManager.cancelConversationNotifications(context, conv.id)
                             submenuConversation = null
                             scope.launch {
                                 val res = snackbarHostState.showSnackbar(
@@ -1539,7 +1564,11 @@ fun InboxScreen(
                         label = if (conv.unreadCount > 0) "Mark as Read" else "Mark as Unread",
                         testTag = "inbox_submenu_read_unread",
                         onClick = {
+                            val wasUnread = conv.unreadCount > 0
                             repository.applySwipeAction(conv.id, SwipeAction.MARK_READ_UNREAD)
+                            if (wasUnread) {
+                                VelaNotificationManager.cancelConversationNotifications(context, conv.id)
+                            }
                             submenuConversation = null
                         }
                     )
