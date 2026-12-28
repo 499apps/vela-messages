@@ -110,7 +110,7 @@ if (Test-Path $mappingPath) {
 Write-Output "=== Updating App Details ==="
 $detailsBody = @{
     defaultLanguage = 'en-US'
-    contactEmail = '499.applications@gmail.com'
+    contactEmail = 'support@499apps.com'
     contactWebsite = 'https://499apps.com/vela/'
 } | ConvertTo-Json
 Invoke-RestMethod -Method Put -Uri "$base/edits/$editId/details" -Headers $headers -ContentType 'application/json' -Body $detailsBody | Out-Null

@@ -1,7 +1,7 @@
 # Security Policy
 
 ## Reporting a Vulnerability
-If you discover a security or privacy vulnerability in Vela Messages, please email **499.applications@gmail.com** with reproduction details instead of opening a public issue. We will respond promptly and coordinate a fix before public disclosure.
+If you discover a security or privacy vulnerability in Vela Messages, please email **support@499apps.com** with reproduction details instead of opening a public issue. We will respond promptly and coordinate a fix before public disclosure.
 
 ## Security Architecture
 - Local storage uses SQLite WAL + FTS5 excluded from Android cloud backups.

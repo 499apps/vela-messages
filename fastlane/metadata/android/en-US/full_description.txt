@@ -19,6 +19,6 @@ WHY VELA MESSAGES?
 PRIVACY FIRST
 All message indexing, spam filtering, OTP extraction, Passbook cards, and file previews run 100% locally on your device. Your messages never touch a third-party server.
 
-Developer & Support: 499.applications@gmail.com
+Developer & Support: support@499apps.com
 Source & Releases: https://github.com/499apps/vela-messages
 License: MIT (free for personal & commercial use)
