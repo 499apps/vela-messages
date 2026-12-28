@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,12 +26,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Search
@@ -645,7 +651,11 @@ fun ReactionPickerSheet(
     onDismiss: () -> Unit,
     onStar: (() -> Unit)? = null,
     onForward: (() -> Unit)? = null,
-    isStarred: Boolean = false
+    isStarred: Boolean = false,
+    onFlagSpamOrBlock: (() -> Unit)? = null,
+    onCopy: (() -> Unit)? = null,
+    onSavePinned: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null
 ) {
     val quickEmojis = remember { listOf("❤️", "👍", "👎", "😂", "😮", "😢") }
     var expanded by remember { mutableStateOf(false) }
@@ -814,71 +824,125 @@ fun ReactionPickerSheet(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                // Single-line action buttons row
-                Row(
+                // Stacked vertical submenu — "Flag as Spam / Block" is always first
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .heightIn(max = 340.dp)
+                        .verticalScroll(rememberScrollState())
+                        .testTag("message_long_press_submenu"),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    TextButton(
-                        onClick = onReply,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Reply,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
+                    if (onFlagSpamOrBlock != null) {
+                        SubmenuActionRow(
+                            icon = Icons.Default.Block,
+                            label = "Flag as Spam / Block",
+                            tint = MaterialTheme.colorScheme.error,
+                            testTag = "message_action_flag_spam_block",
+                            fontWeight = FontWeight.SemiBold,
+                            onClick = onFlagSpamOrBlock
                         )
-                        Spacer(Modifier.width(4.dp))
-                        Text("Reply", maxLines = 1, softWrap = false)
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                     }
 
-                    TextButton(
-                        onClick = onMessageInfo,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Info,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
+                    SubmenuActionRow(
+                        icon = Icons.AutoMirrored.Filled.Reply,
+                        label = "Reply",
+                        testTag = "message_action_reply",
+                        onClick = onReply
+                    )
+
+                    if (onCopy != null) {
+                        SubmenuActionRow(
+                            icon = Icons.Default.ContentCopy,
+                            label = "Copy Text",
+                            testTag = "message_action_copy",
+                            onClick = onCopy
                         )
-                        Spacer(Modifier.width(4.dp))
-                        Text("Info", maxLines = 1, softWrap = false)
                     }
 
                     if (onStar != null) {
-                        TextButton(
-                            onClick = onStar,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isStarred) Icons.Default.Star else Icons.Default.StarBorder,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (isStarred) "Unstar" else "Star", maxLines = 1, softWrap = false)
-                        }
+                        SubmenuActionRow(
+                            icon = if (isStarred) Icons.Default.Star else Icons.Default.StarBorder,
+                            label = if (isStarred) "Remove Star" else "Star Message",
+                            testTag = "message_action_star",
+                            onClick = onStar
+                        )
                     }
 
                     if (onForward != null) {
-                        TextButton(
-                            onClick = onForward,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Forward,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text("Forward", maxLines = 1, softWrap = false)
-                        }
+                        SubmenuActionRow(
+                            icon = Icons.AutoMirrored.Filled.Forward,
+                            label = "Forward",
+                            testTag = "message_action_forward",
+                            onClick = onForward
+                        )
+                    }
+
+                    if (onSavePinned != null) {
+                        SubmenuActionRow(
+                            icon = Icons.Default.BookmarkAdd,
+                            label = "Save to Pinned Messages",
+                            testTag = "message_action_save_pinned",
+                            onClick = onSavePinned
+                        )
+                    }
+
+                    SubmenuActionRow(
+                        icon = Icons.Default.Info,
+                        label = "Message Info",
+                        testTag = "message_action_info",
+                        onClick = onMessageInfo
+                    )
+
+                    if (onDelete != null) {
+                        SubmenuActionRow(
+                            icon = Icons.Default.Delete,
+                            label = "Delete Message",
+                            tint = MaterialTheme.colorScheme.error,
+                            testTag = "message_action_delete",
+                            onClick = onDelete
+                        )
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SubmenuActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    testTag: String,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+    fontWeight: FontWeight = FontWeight.Medium,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(20.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = fontWeight,
+            color = tint,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

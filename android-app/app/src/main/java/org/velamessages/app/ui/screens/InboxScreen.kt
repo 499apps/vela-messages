@@ -45,7 +45,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -53,7 +55,10 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MarkEmailRead
+import androidx.compose.material.icons.filled.MarkEmailUnread
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -70,6 +75,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -110,11 +116,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.fragment.app.FragmentActivity
 import org.velamessages.app.data.Conversation
 import org.velamessages.app.data.DeviceContact
@@ -326,6 +335,7 @@ fun InboxScreen(
             }
         }
     }
+    var submenuConversation by remember { mutableStateOf<Conversation?>(null) }
 
     val searchHits by produceState(
         initialValue = emptyList<org.velamessages.app.data.SearchHit>(),
@@ -426,6 +436,26 @@ fun InboxScreen(
                     },
                     title = { Text("${selectedConvIds.size} selected", fontWeight = FontWeight.SemiBold) },
                     actions = {
+                        IconButton(
+                            onClick = {
+                                val targets = selectedConvIds.toList()
+                                targets.forEach { repository.markConversationAsSpam(it) }
+                                selectedConvIds = emptySet()
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        message = "Blocked & marked ${targets.size} as spam",
+                                        duration = SnackbarDuration.Short
+                                    )
+                                }
+                            },
+                            modifier = Modifier.testTag("inbox_bulk_block_spam_button")
+                        ) {
+                            Icon(
+                                Icons.Default.Block,
+                                contentDescription = "Block & mark spam selected",
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
                         IconButton(onClick = {
                             repository.bulkApplyConversations(selectedConvIds, SwipeAction.PIN_TOGGLE)
                             selectedConvIds = emptySet()
@@ -1301,7 +1331,11 @@ fun InboxScreen(
                                 swipeRightAction = settings.swipeRightAction,
                                 onSwipe = { action -> handleSwipeWithUndo(conv, action) },
                                 onLongClick = {
-                                    selectedConvIds = if (isSelected) selectedConvIds - conv.id else selectedConvIds + conv.id
+                                    if (selectedConvIds.isNotEmpty()) {
+                                        selectedConvIds = if (isSelected) selectedConvIds - conv.id else selectedConvIds + conv.id
+                                    } else {
+                                        submenuConversation = conv
+                                    }
                                 },
                                 onClick = {
                                     if (selectedConvIds.isNotEmpty()) {
@@ -1342,7 +1376,11 @@ fun InboxScreen(
                                 swipeRightAction = settings.swipeRightAction,
                                 onSwipe = { action -> handleSwipeWithUndo(conv, action) },
                                 onLongClick = {
-                                    selectedConvIds = if (isSelected) selectedConvIds - conv.id else selectedConvIds + conv.id
+                                    if (selectedConvIds.isNotEmpty()) {
+                                        selectedConvIds = if (isSelected) selectedConvIds - conv.id else selectedConvIds + conv.id
+                                    } else {
+                                        submenuConversation = conv
+                                    }
                                 },
                                 onClick = {
                                     if (selectedConvIds.isNotEmpty()) {
@@ -1414,6 +1452,137 @@ fun InboxScreen(
                 TextButton(onClick = { showNewFolderDialog = false }) { Text("Cancel") }
             }
         )
+    }
+
+    submenuConversation?.let { target ->
+        val conv = allConversations.firstOrNull { it.id == target.id } ?: target
+        val phoneSubtitle = conv.participants.firstOrNull()
+            ?.takeIf { !conv.isGroup && it.isNotBlank() && !it.equals(conv.title, ignoreCase = true) }
+        Dialog(
+            onDismissRequest = { submenuConversation = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp),
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 8.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp)
+                        .testTag("inbox_conversation_submenu")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = conv.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (phoneSubtitle != null) {
+                            Text(
+                                text = phoneSubtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    )
+                    InboxSubmenuRow(
+                        icon = Icons.Default.Block,
+                        label = "Flag as Spam / Block",
+                        tint = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.SemiBold,
+                        testTag = "inbox_submenu_flag_spam_block",
+                        onClick = {
+                            val prevCategory = conv.category
+                            repository.markConversationAsSpam(conv.id)
+                            submenuConversation = null
+                            scope.launch {
+                                val res = snackbarHostState.showSnackbar(
+                                    message = "Blocked & marked as spam",
+                                    actionLabel = "Undo",
+                                    duration = SnackbarDuration.Short
+                                )
+                                if (res == SnackbarResult.ActionPerformed) {
+                                    repository.restoreConversationFromSpam(conv.id, prevCategory)
+                                }
+                            }
+                        }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    InboxSubmenuRow(
+                        icon = Icons.Default.PushPin,
+                        label = if (conv.isPinned) "Unpin Conversation" else "Pin Conversation",
+                        testTag = "inbox_submenu_pin",
+                        onClick = {
+                            repository.applySwipeAction(conv.id, SwipeAction.PIN_TOGGLE)
+                            submenuConversation = null
+                        }
+                    )
+                    InboxSubmenuRow(
+                        icon = if (conv.unreadCount > 0) Icons.Default.MarkEmailRead else Icons.Default.MarkEmailUnread,
+                        label = if (conv.unreadCount > 0) "Mark as Read" else "Mark as Unread",
+                        testTag = "inbox_submenu_read_unread",
+                        onClick = {
+                            repository.applySwipeAction(conv.id, SwipeAction.MARK_READ_UNREAD)
+                            submenuConversation = null
+                        }
+                    )
+                    InboxSubmenuRow(
+                        icon = if (conv.isMuted) Icons.Default.Notifications else Icons.Default.NotificationsOff,
+                        label = if (conv.isMuted) "Unmute Notifications" else "Mute Notifications",
+                        testTag = "inbox_submenu_mute",
+                        onClick = {
+                            repository.applySwipeAction(conv.id, SwipeAction.MUTE_TOGGLE)
+                            submenuConversation = null
+                        }
+                    )
+                    InboxSubmenuRow(
+                        icon = Icons.Default.Archive,
+                        label = if (conv.isArchived) "Unarchive" else "Archive",
+                        testTag = "inbox_submenu_archive",
+                        onClick = {
+                            submenuConversation = null
+                            handleSwipeWithUndo(conv, SwipeAction.ARCHIVE)
+                        }
+                    )
+                    InboxSubmenuRow(
+                        icon = Icons.Default.Checklist,
+                        label = "Select Multiple",
+                        testTag = "inbox_submenu_select_multiple",
+                        onClick = {
+                            selectedConvIds = setOf(conv.id)
+                            submenuConversation = null
+                        }
+                    )
+                    InboxSubmenuRow(
+                        icon = Icons.Default.Delete,
+                        label = "Delete",
+                        tint = MaterialTheme.colorScheme.error,
+                        testTag = "inbox_submenu_delete",
+                        onClick = {
+                            submenuConversation = null
+                            handleSwipeWithUndo(conv, SwipeAction.DELETE)
+                        }
+                    )
+                }
+            }
+        }
     }
 
     // Interactive Quick Preview modal for photos, files, maps, links, etc.
@@ -1704,6 +1873,7 @@ private fun SwipeableConversationRow(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
+                .testTag("inbox_conv_row_${conversation.id}")
                 .combinedClickable(
                     onClick = onClick,
                     onLongClick = onLongClick
@@ -1859,5 +2029,41 @@ private fun SwipeableConversationRow(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun InboxSubmenuRow(
+    icon: ImageVector,
+    label: String,
+    testTag: String,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+    fontWeight: FontWeight = FontWeight.Medium,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 12.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(20.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = fontWeight,
+            color = tint,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

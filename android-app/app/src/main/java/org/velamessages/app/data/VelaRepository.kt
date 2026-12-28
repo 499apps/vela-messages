@@ -1951,18 +1951,67 @@ class VelaRepository(
 
     fun markConversationAsSpam(conversationId: String) {
         val conv = _conversations.value.firstOrNull { it.id == conversationId } ?: return
-        val sender = conv.participants.firstOrNull() ?: return
-        addSpamRule(
-            SpamRule(
-                name = "Blocked $sender",
-                kind = SpamRuleKind.EXACT_SENDER,
-                target = SpamTargetField.SENDER,
-                pattern = sender
-            )
-        )
-        _conversations.update { list ->
-            list.map { if (it.id == conversationId) it.copy(category = InboxCategory.SPAM, isPinned = false) else it }
+        val sender = conv.participants.firstOrNull()?.takeIf { it.isNotBlank() }
+            ?: conv.title.takeIf { it.isNotBlank() }
+            ?: return
+        val normSender = normalizeAddress(sender)
+        val alreadyBlocked = _spamRules.value.any { rule ->
+            rule.kind == SpamRuleKind.EXACT_SENDER && if (normSender.isNotBlank()) {
+                normalizeAddress(rule.pattern) == normSender
+            } else {
+                rule.pattern.equals(sender, ignoreCase = true)
+            }
         }
+        if (!alreadyBlocked) {
+            addSpamRule(
+                SpamRule(
+                    name = "Blocked $sender",
+                    kind = SpamRuleKind.EXACT_SENDER,
+                    target = SpamTargetField.SENDER,
+                    pattern = sender
+                )
+            )
+        }
+        _conversations.update { list ->
+            list.map {
+                if (it.id == conversationId) {
+                    it.copy(category = InboxCategory.SPAM, isPinned = false, unreadCount = 0)
+                } else it
+            }
+        }
+        persistIncrementalConversations(setOf(conversationId))
+    }
+
+    fun restoreConversationFromSpam(
+        conversationId: String,
+        targetCategory: InboxCategory = InboxCategory.PERSONAL
+    ) {
+        val conv = _conversations.value.firstOrNull { it.id == conversationId } ?: return
+        val sender = conv.participants.firstOrNull()?.takeIf { it.isNotBlank() }
+            ?: conv.title.takeIf { it.isNotBlank() }
+        if (sender != null) {
+            val normSender = normalizeAddress(sender)
+            val before = _spamRules.value
+            val after = before.filterNot { rule ->
+                rule.kind == SpamRuleKind.EXACT_SENDER && if (normSender.isNotBlank()) {
+                    normalizeAddress(rule.pattern) == normSender
+                } else {
+                    rule.pattern.equals(sender, ignoreCase = true)
+                }
+            }
+            if (after.size != before.size) {
+                _spamRules.value = after
+                localDb?.let { db ->
+                    persistScope.launch { runCatching { db.saveSpamRules(after) } }
+                }
+            }
+        }
+        _conversations.update { list ->
+            list.map {
+                if (it.id == conversationId) it.copy(category = targetCategory) else it
+            }
+        }
+        persistIncrementalConversations(setOf(conversationId))
     }
 
     fun addWhitelistEntry(address: String) {

@@ -84,6 +84,7 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Translate
@@ -96,6 +97,7 @@ import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
@@ -114,6 +116,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -401,6 +405,8 @@ fun ThreadScreen(
     var selectedMessageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showScheduleDialog by remember { mutableStateOf(false) }
     var showContactSheet by remember { mutableStateOf(false) }
+    var showBlockConfirmDialog by remember { mutableStateOf(false) }
+    var showThreadMoreMenu by remember { mutableStateOf(false) }
     var showEmojiGifSheet by remember { mutableStateOf(false) }
     var emojiGifInitialTab by remember { mutableStateOf(EmojiGifTab.EMOJI) }
     var showPinnedSnippetsSheet by remember { mutableStateOf(false) }
@@ -807,6 +813,14 @@ fun ThreadScreen(
                             value = inThreadQuery,
                             onValueChange = { inThreadQuery = it },
                             placeholder = { Text("Search in thread...") },
+                            trailingIcon = {
+                                IconButton(onClick = {
+                                    inThreadSearchOpen = false
+                                    inThreadQuery = ""
+                                }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Close search")
+                                }
+                            },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -911,17 +925,45 @@ fun ThreadScreen(
                             else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    IconButton(onClick = {
-                        inThreadSearchOpen = !inThreadSearchOpen
-                        if (!inThreadSearchOpen) inThreadQuery = ""
-                    }) {
+                    IconButton(
+                        onClick = { showBlockConfirmDialog = true },
+                        modifier = Modifier.testTag("thread_top_block_button")
+                    ) {
                         Icon(
-                            if (inThreadSearchOpen) Icons.Default.Close else Icons.Default.Search,
-                            contentDescription = "Search in thread"
+                            Icons.Default.Block,
+                            contentDescription = "Block & mark spam",
+                            tint = MaterialTheme.colorScheme.error
                         )
                     }
-                    IconButton(onClick = { showContactSheet = true }) {
-                        Icon(Icons.Default.Tune, contentDescription = "Contact settings")
+                    Box {
+                        IconButton(
+                            onClick = { showThreadMoreMenu = true },
+                            modifier = Modifier.testTag("thread_top_more_button")
+                        ) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "More thread options")
+                        }
+                        DropdownMenu(
+                            expanded = showThreadMoreMenu,
+                            onDismissRequest = { showThreadMoreMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Search in thread") },
+                                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                onClick = {
+                                    showThreadMoreMenu = false
+                                    inThreadSearchOpen = !inThreadSearchOpen
+                                    if (!inThreadSearchOpen) inThreadQuery = ""
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Contact settings") },
+                                leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
+                                onClick = {
+                                    showThreadMoreMenu = false
+                                    showContactSheet = true
+                                }
+                            )
+                        }
                     }
                 }
             )
@@ -2269,7 +2311,7 @@ fun ThreadScreen(
                     }
                     }
                         if (showInlineTButton) {
-                            val isTranslated = msgTranslation != null
+                            val isTranslated = msgTranslation != null && msgTranslation.errorMessage == null
                             Surface(
                                 shape = CircleShape,
                                 color = if (isTranslated) MaterialTheme.colorScheme.primary
@@ -2286,6 +2328,7 @@ fun ThreadScreen(
                                         if (isTranslated) {
                                             translatedByMsgId = translatedByMsgId - msg.id
                                         } else if (!isMsgTranslating) {
+                                            translatedByMsgId = translatedByMsgId - msg.id
                                             translatingMsgIds = translatingMsgIds + msg.id
                                             val targetCode = settings.translateReceiveLang
                                             val customUrl = settings.customLibreTranslateUrl
@@ -2540,6 +2583,28 @@ fun ThreadScreen(
             },
             onForward = {
                 forwardTargetMessage = liveTarget
+                reactionTargetMessage = null
+            },
+            onFlagSpamOrBlock = {
+                reactionTargetMessage = null
+                showBlockConfirmDialog = true
+            },
+            onCopy = liveTarget.body.takeIf { it.isNotBlank() }?.let { text ->
+                {
+                    copyToClipboard(text)
+                    reactionTargetMessage = null
+                }
+            },
+            onSavePinned = liveTarget.body.takeIf { it.isNotBlank() }?.let { text ->
+                {
+                    repository.savePinnedSnippet(title = text.take(28), body = text)
+                    Toast.makeText(context, "Saved to Pinned Messages", Toast.LENGTH_SHORT).show()
+                    reactionTargetMessage = null
+                }
+            },
+            onDelete = {
+                repository.softDeleteMessage(conversationId, liveTarget.id)
+                Toast.makeText(context, "Message deleted", Toast.LENGTH_SHORT).show()
                 reactionTargetMessage = null
             },
             onDismiss = { reactionTargetMessage = null }
@@ -3194,6 +3259,44 @@ fun ThreadScreen(
                 }
             }
         }
+    }
+
+    if (showBlockConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showBlockConfirmDialog = false },
+            title = { Text("Block & flag as spam?") },
+            text = {
+                Text(
+                    "Block ${conversation?.title ?: "this sender"} and move this conversation to Spam? " +
+                        "Future messages from this sender will be filtered out."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        repository.markConversationAsSpam(conversationId)
+                        Toast.makeText(context, "Blocked & moved to Spam", Toast.LENGTH_SHORT).show()
+                        showBlockConfirmDialog = false
+                        onBack()
+                    },
+                    modifier = Modifier.testTag("thread_confirm_block_button")
+                ) {
+                    Text(
+                        "Block & Flag Spam",
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showBlockConfirmDialog = false },
+                    modifier = Modifier.testTag("thread_cancel_block_button")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

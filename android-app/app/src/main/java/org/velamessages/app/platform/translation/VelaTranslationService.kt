@@ -80,6 +80,8 @@ object VelaTranslationService {
     private const val MAX_CACHE_ENTRIES = 200
     private const val CONNECT_TIMEOUT_MS = 5_000
     private const val READ_TIMEOUT_MS = 7_000
+    internal const val DEFAULT_GTX_BASE_URL = "https://translate.googleapis.com/translate_a/single"
+    internal const val DEFAULT_MYMEMORY_BASE_URL = "https://api.mymemory.translated.net/get"
     internal const val HTTP_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
@@ -90,6 +92,23 @@ object VelaTranslationService {
 
     @Volatile
     var overrideTranslatorForTest: VelaTranslator? = null
+
+    @Volatile
+    internal var gtxBaseUrl: String = DEFAULT_GTX_BASE_URL
+
+    @Volatile
+    internal var myMemoryBaseUrl: String = DEFAULT_MYMEMORY_BASE_URL
+
+    @Volatile
+    internal var allowLoopbackHttpForTest: Boolean = false
+
+    internal fun resetTestOverrides() {
+        overrideTranslatorForTest = null
+        gtxBaseUrl = DEFAULT_GTX_BASE_URL
+        myMemoryBaseUrl = DEFAULT_MYMEMORY_BASE_URL
+        allowLoopbackHttpForTest = false
+        clearCache()
+    }
 
     fun languageByCode(code: String): VelaLanguage =
         SUPPORTED_LANGUAGES.firstOrNull { it.code.equals(code, ignoreCase = true) }
@@ -117,14 +136,15 @@ object VelaTranslationService {
             )
         }
 
-        val cacheKey = "${sourceLang.lowercase()}|${targetLang.lowercase()}|$clean"
+        val trimmedEndpoint = customEndpoint.trim()
+        val cacheKey = "${sourceLang.lowercase()}|${targetLang.lowercase()}|$trimmedEndpoint|$clean"
         synchronized(cache) {
             cache[cacheKey]?.let { return it }
         }
 
         val override = overrideTranslatorForTest
         if (override != null) {
-            val result = override.translate(clean, sourceLang, targetLang, customEndpoint)
+            val result = override.translate(clean, sourceLang, targetLang, trimmedEndpoint)
             if (result.errorMessage == null && result.translatedText.isNotEmpty()) {
                 synchronized(cache) { cache[cacheKey] = result }
             }
@@ -133,8 +153,14 @@ object VelaTranslationService {
 
         return withContext(Dispatchers.IO) {
             // 1. Optional user-supplied self-hosted LibreTranslate HTTPS endpoint
-            val trimmedEndpoint = customEndpoint.trim()
-            if (trimmedEndpoint.startsWith("https://", ignoreCase = true)) {
+            val isAllowedEndpoint = trimmedEndpoint.startsWith("https://", ignoreCase = true) ||
+                (allowLoopbackHttpForTest && (
+                    trimmedEndpoint.startsWith("http://127.0.0.1:", ignoreCase = true) ||
+                        trimmedEndpoint.startsWith("http://127.0.0.1/", ignoreCase = true) ||
+                        trimmedEndpoint.startsWith("http://localhost:", ignoreCase = true) ||
+                        trimmedEndpoint.startsWith("http://localhost/", ignoreCase = true)
+                    ))
+            if (isAllowedEndpoint) {
                 tryLibreTranslate(clean, sourceLang, targetLang, trimmedEndpoint)?.let { res ->
                     synchronized(cache) { cache[cacheKey] = res }
                     return@withContext res
@@ -244,9 +270,9 @@ object VelaTranslationService {
         val tl = URLEncoder.encode(targetLang, "UTF-8")
         val usePost = text.length > 1200
         val url = if (usePost) {
-            "https://translate.googleapis.com/translate_a/single?client=gtx&sl=$sl&tl=$tl&dt=t"
+            "$gtxBaseUrl?client=gtx&sl=$sl&tl=$tl&dt=t"
         } else {
-            "https://translate.googleapis.com/translate_a/single?client=gtx&sl=$sl&tl=$tl&dt=t&q=$q"
+            "$gtxBaseUrl?client=gtx&sl=$sl&tl=$tl&dt=t&q=$q"
         }
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = if (usePost) "POST" else "GET"
@@ -281,7 +307,7 @@ object VelaTranslationService {
         val q = URLEncoder.encode(text, "UTF-8")
         val langPairRaw = resolveMyMemoryLangPair(sourceLang, targetLang)
         val langPair = URLEncoder.encode(langPairRaw, "UTF-8")
-        val url = "https://api.mymemory.translated.net/get?q=$q&langpair=$langPair"
+        val url = "$myMemoryBaseUrl?q=$q&langpair=$langPair"
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = CONNECT_TIMEOUT_MS

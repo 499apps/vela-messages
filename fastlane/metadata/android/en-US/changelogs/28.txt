@@ -1,0 +1,4 @@
+Vela Messages v1.2.14 — Spam/Block Submenus & Test Hardening:
+• Press-and-hold submenu on conversations and messages with "Flag as Spam / Block" as the first option, plus Copy, Star, Forward, Pin, Info & Delete.
+• Direct Block & Mark Spam button in the conversation top bar with confirmation & SQLite persistence (plus Undo in Inbox).
+• 1-tap retry on inline "T" translation errors and 16 new real-HTTP loopback & UI tests.
