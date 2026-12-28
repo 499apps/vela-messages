@@ -67,6 +67,7 @@ import org.velamessages.app.data.ThemeMode
 import org.velamessages.app.data.VelaRepository
 import org.velamessages.app.platform.notifications.VelaNotificationManager
 import org.velamessages.app.platform.telephony.TelephonySyncWorker
+import org.velamessages.app.ui.components.FEEDBACK_EMAIL_ADDRESS
 import org.velamessages.app.ui.components.FeedbackFormDialog
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -601,7 +602,7 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        "Developer Contact: 499.applications@gmail.com",
+                        "Developer Contact: $FEEDBACK_EMAIL_ADDRESS",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary
                     )

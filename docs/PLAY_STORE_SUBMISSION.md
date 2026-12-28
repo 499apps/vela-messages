@@ -1,10 +1,10 @@
 # Google Play Console Submission Kit — Vela Messages v1.0.0
 
-**Developer Account:** `499.applications@gmail.com`  
+**Developer Account:** the 499apps Play Console account  
 **Package Name (Application ID):** `org.velamessages.app`  
 **Version:** `1.0.0` (`versionCode = 1`)  
 **Release Artifact:** `release-dist/vela-messages-v1.0.0-play.aab`  
-**Upload Certificate:** `release-dist/upload_certificate.pem` (SHA-256: `34:0A:42:01:8F:A7:74:25:A1:12:19:02:95:C0:19:63:3C:22:6B:88:23:75:50:86:CC:49:6B:2F:40:67:42:EF`)  
+**Upload Certificate SHA-256:** `34:0A:42:01:8F:A7:74:25:A1:12:19:02:95:C0:19:63:3C:22:6B:88:23:75:50:86:CC:49:6B:2F:40:67:42:EF` (export `upload_certificate.pem` locally from `vela-upload-key.jks` if needed)  
 **Deobfuscation & Symbols:** `release-dist/mapping.txt` & `release-dist/native-debug-symbols.zip`  
 **Privacy Policy URL:** `https://499apps.github.io/vela-messages/privacy.html`
 
@@ -14,7 +14,7 @@
 
 ## 1. Play App Signing
 1. Create app **Vela Messages** (`en-US`, App, Free).
-2. Opt into **Google Play App Signing** (recommended) and upload `release-dist/vela-messages-v1.0.0-play.aab` directly — Play automatically captures your upload certificate (`upload_certificate.pem`).
+2. Opt into **Google Play App Signing** (recommended) and upload `release-dist/vela-messages-v1.0.0-play.aab` directly — Play automatically captures your upload certificate from the signed AAB.
 3. Upload `release-dist/mapping.txt` and `release-dist/native-debug-symbols.zip` under **App Bundle Explorer → Downloads / Deobfuscation files**.
 
 ## 2. Default SMS Handler Permissions Declaration (Mandatory!)
@@ -50,4 +50,4 @@ All assets are ready in `fastlane/metadata/android/en-US/`:
 - **Release Notes:** `changelogs/1.txt`
 
 ## 6. Closed Testing Requirement (New Personal Play Accounts)
-If `499.applications@gmail.com` is a personal developer account created after Nov 13, 2023, complete **12 testers opted in for 14 continuous days** on a Closed Testing track before applying for Production access.
+If the 499apps Play Console account is a personal developer account created after Nov 13, 2023, complete **12 testers opted in for 14 continuous days** on a Closed Testing track before applying for Production access.

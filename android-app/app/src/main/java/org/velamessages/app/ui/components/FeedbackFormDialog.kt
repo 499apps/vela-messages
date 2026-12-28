@@ -44,7 +44,7 @@ import org.velamessages.app.BuildConfig
 import java.net.URLEncoder
 
 private const val GITHUB_ISSUES_NEW_URL = "https://github.com/499apps/vela-messages/issues/new"
-const val FEEDBACK_EMAIL_ADDRESS = "499.applications@gmail.com"
+const val FEEDBACK_EMAIL_ADDRESS = "support@499apps.com"
 
 enum class FeedbackCategory(
     val label: String,

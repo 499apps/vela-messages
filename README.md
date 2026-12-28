@@ -131,5 +131,5 @@ Vela Messages is licensed under the **MIT License** — completely free to use, 
 ---
 
 <div align="center">
-Built by <b>499apps</b> · Contact: <a href="mailto:499.applications@gmail.com">499.applications@gmail.com</a> · <a href="SECURITY.md">Security</a> · <a href="CONTRIBUTING.md">Contributing</a>
+Built by <b>499apps</b> · Contact: <a href="mailto:support@499apps.com">support@499apps.com</a> · <a href="SECURITY.md">Security</a> · <a href="CONTRIBUTING.md">Contributing</a>
 </div>

@@ -2,7 +2,7 @@
 
 | Channel | Artifact | Status / Next Action |
 |---|---|---|
-| **Google Play Console** (`499.applications@gmail.com`) | `release-dist/vela-messages-v1.0.0-play.aab` | Ready — follow [PLAY_STORE_SUBMISSION.md](PLAY_STORE_SUBMISSION.md) |
+| **Google Play Console** (the 499apps Play Console account) | `release-dist/vela-messages-v1.0.0-play.aab` | Ready — follow [PLAY_STORE_SUBMISSION.md](PLAY_STORE_SUBMISSION.md) |
 | **GitHub Releases** | `release-dist/vela-messages-v1.0.0-universal.apk` + `SHA256SUMS.txt` | Published automatically on `v1.0.0` |
 | **Obtainium** | `release-dist/obtainium-config.json` | Import JSON into Obtainium for direct GitHub updates |
 | **F-Droid / IzzyOnDroid** | `fdroid/org.velamessages.app.yml` | Submit MR to `fdroiddata` or IzzyOnDroid (`MIT`, reproducible, `dependenciesInfo` disabled) |

@@ -6,6 +6,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
@@ -80,7 +81,8 @@ class FeedbackFormTest {
             includeAppInfo = false
         )
         val mailto = buildFeedbackMailtoUri(draft, "1.2.2", 16, 36)
-        assertTrue(mailto.startsWith("mailto:$FEEDBACK_EMAIL_ADDRESS?subject="))
+        assertEquals("support@499apps.com", FEEDBACK_EMAIL_ADDRESS)
+        assertTrue(mailto.startsWith("mailto:support@499apps.com?subject="))
         assertTrue(mailto.contains("subject=%5BFeature%5D%20Custom%20swipe%20actions"))
         assertTrue(mailto.contains("Allow%20mute%20on%20swipe%20right."))
         assertFalse(mailto.contains("Android%20API"))
@@ -135,6 +137,10 @@ class FeedbackFormTest {
                 )
             }
         }
+
+        composeTestRule.onNodeWithText("Developer Contact: support@499apps.com")
+            .performScrollTo()
+            .assertIsDisplayed()
 
         composeTestRule.onNodeWithTag("settings_open_feedback_button")
             .performScrollTo()

@@ -2,7 +2,7 @@
 
 **Effective Date:** December 25, 2026  
 **Application:** Vela Messages (`org.velamessages.app`)  
-**Developer:** 499apps (`499.applications@gmail.com`)  
+**Developer:** 499apps (`support@499apps.com`)  
 **Source Code:** https://github.com/499apps/vela-messages  
 **License:** MIT License
 
@@ -32,4 +32,4 @@ By default, Vela Messages makes **zero** network requests. Network access (`INTE
 - **Deletion:** Uninstalling Vela Messages immediately deletes its local database and settings. You can also delete threads via the 30-day Trash Bin or export/purge data anytime inside the app.
 
 ## Contact
-Questions or privacy requests: **499.applications@gmail.com**
+Questions or privacy requests: **support@499apps.com**
