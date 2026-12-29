@@ -1,0 +1,4 @@
+Vela Messages v1.2.16 — Private Contact, Message & Starred Notes:
+• Add private notes to any contact/conversation from the Inbox press-and-hold submenu or inside the chat menu (shown on rows and as a tappable thread banner).
+• Add notes to individual messages via the press-and-hold submenu, Message Info, or the Starred Messages screen (quick button & long-press menu).
+• Notes persist in SQLite (v4), are included in encrypted .velabak backups, and are fully searchable.

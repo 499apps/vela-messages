@@ -69,7 +69,8 @@ class VelaLocalDatabase(
                 last_transport TEXT NOT NULL,
                 rcs_capable INTEGER NOT NULL DEFAULT 0,
                 draft_text TEXT,
-                deleted_at_ms INTEGER
+                deleted_at_ms INTEGER,
+                note TEXT
             )
             """.trimIndent()
         )
@@ -104,6 +105,7 @@ class VelaLocalDatabase(
                 attachments_json TEXT NOT NULL,
                 reactions_json TEXT NOT NULL,
                 error_message TEXT,
+                note TEXT,
                 FOREIGN KEY (conversation_id) REFERENCES $TABLE_CONVERSATIONS(id) ON DELETE CASCADE
             )
             """.trimIndent()
@@ -298,6 +300,10 @@ class VelaLocalDatabase(
             onCreate(db)
             if (oldVersion < 2) {
                 rebuildFtsFromMessages(db)
+            }
+            if (oldVersion < 4) {
+                runCatching { db.execSQL("ALTER TABLE $TABLE_CONVERSATIONS ADD COLUMN note TEXT") }
+                runCatching { db.execSQL("ALTER TABLE $TABLE_MESSAGES ADD COLUMN note TEXT") }
             }
         }
     }
@@ -610,7 +616,7 @@ class VelaLocalDatabase(
         }
     }
 
-    private fun conversationToContentValues(conv: Conversation): ContentValues = ContentValues(23).apply {
+    private fun conversationToContentValues(conv: Conversation): ContentValues = ContentValues(24).apply {
         put("id", conv.id)
         putNullableLong("android_thread_id", conv.androidThreadId)
         put("participants_json", stringListToJson(conv.participants))
@@ -634,6 +640,7 @@ class VelaLocalDatabase(
         put("rcs_capable", if (conv.rcsCapable) 1 else 0)
         putNullableString("draft_text", conv.draftText)
         putNullableLong("deleted_at_ms", conv.deletedAtMs)
+        putNullableString("note", conv.note)
     }
 
     /** Inserts or replaces a batch of messages for [conversationId] inside a transaction. */
@@ -783,6 +790,7 @@ class VelaLocalDatabase(
             val iRcsCapable = c.getColumnIndexOrThrow("rcs_capable")
             val iDraftText = c.getColumnIndexOrThrow("draft_text")
             val iDeletedAt = c.getColumnIndexOrThrow("deleted_at_ms")
+            val iNote = c.getColumnIndex("note")
 
             while (c.moveToNext()) {
                 result.add(
@@ -809,7 +817,8 @@ class VelaLocalDatabase(
                         lastTransport = enumOrDefault(c.getString(iLastTransport), MessageTransport.SMS),
                         rcsCapable = c.getInt(iRcsCapable) != 0,
                         draftText = c.getStringOrNull(iDraftText),
-                        deletedAtMs = c.getLongOrNull(iDeletedAt)
+                        deletedAtMs = c.getLongOrNull(iDeletedAt),
+                        note = if (iNote >= 0) c.getStringOrNull(iNote) else null
                     )
                 )
             }
@@ -907,6 +916,7 @@ class VelaLocalDatabase(
         val iAttachments = c.getColumnIndexOrThrow("attachments_json")
         val iReactions = c.getColumnIndexOrThrow("reactions_json")
         val iErrorMsg = c.getColumnIndexOrThrow("error_message")
+        val iNote = c.getColumnIndex("note")
     }
 
     private fun cursorToMessage(c: Cursor, cols: MessageColumnIndices): Message = Message(
@@ -935,7 +945,8 @@ class VelaLocalDatabase(
         dedupKey = c.getString(cols.iDedupKey),
         attachments = jsonToAttachments(c.getString(cols.iAttachments)),
         reactions = jsonToReactions(c.getString(cols.iReactions)),
-        errorMessage = c.getStringOrNull(cols.iErrorMsg)
+        errorMessage = c.getStringOrNull(cols.iErrorMsg),
+        note = if (cols.iNote >= 0) c.getStringOrNull(cols.iNote) else null
     )
 
     private fun loadMessagesByConversation(db: SQLiteDatabase): Map<String, List<Message>> {
@@ -1143,6 +1154,7 @@ class VelaLocalDatabase(
         stmt.bindLong(21, if (conv.rcsCapable) 1L else 0L)
         stmt.bindNullableString(22, conv.draftText)
         stmt.bindNullableLong(23, conv.deletedAtMs)
+        stmt.bindNullableString(24, conv.note)
     }
 
     private fun bindMessage(stmt: SQLiteStatement, conversationId: String, msg: Message) {
@@ -1171,6 +1183,7 @@ class VelaLocalDatabase(
         stmt.bindString(22, attachmentsToJson(msg.attachments))
         stmt.bindString(23, reactionsToJson(msg.reactions))
         stmt.bindNullableString(24, msg.errorMessage)
+        stmt.bindNullableString(25, msg.note)
     }
 
     private fun folderToContentValues(folder: CustomFolder): ContentValues = ContentValues(6).apply {
@@ -1236,7 +1249,7 @@ class VelaLocalDatabase(
 
     companion object {
         const val DATABASE_NAME = "vela_messages.db"
-        const val DATABASE_VERSION = 3
+        const val DATABASE_VERSION = 4
 
         private const val TABLE_CONVERSATIONS = "conversations"
         private const val TABLE_MESSAGES = "messages"
@@ -1260,8 +1273,8 @@ class VelaLocalDatabase(
                 category, category_manual_override, folder_ids_json, contact_tag,
                 is_pinned, pin_order, is_archived, is_muted, is_vault_locked,
                 unread_count, last_message_id, last_message_preview, last_message_at_ms,
-                last_sim_slot, last_transport, rcs_capable, draft_text, deleted_at_ms
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                last_sim_slot, last_transport, rcs_capable, draft_text, deleted_at_ms, note
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """.trimIndent()
 
         private val INSERT_MESSAGE_SQL = """
@@ -1270,8 +1283,8 @@ class VelaLocalDatabase(
                 recipient_addresses_json, body, direction, status, transport,
                 sent_at_ms, received_at_ms, sim_subscription_id, sim_slot,
                 is_read, is_starred, is_vault_encrypted, edited_at_ms, reply_to_message_id,
-                deleted_at_ms, dedup_key, attachments_json, reactions_json, error_message
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                deleted_at_ms, dedup_key, attachments_json, reactions_json, error_message, note
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """.trimIndent()
 
         internal fun stringListToJson(items: List<String>): String =

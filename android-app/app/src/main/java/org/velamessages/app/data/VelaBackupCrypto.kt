@@ -479,6 +479,7 @@ object VelaBackupCrypto {
         put("rcsCapable", conv.rcsCapable)
         putNullable("draftText", conv.draftText)
         putNullable("deletedAtMs", conv.deletedAtMs)
+        putNullable("note", conv.note)
     }
 
     private fun jsonObjectToConversation(obj: JSONObject): Conversation = Conversation(
@@ -508,7 +509,8 @@ object VelaBackupCrypto {
         lastTransport = VelaLocalDatabase.enumOrDefault(obj.optString("lastTransport", ""), MessageTransport.SMS),
         rcsCapable = obj.optBoolean("rcsCapable", false),
         draftText = obj.optStringOrNull("draftText"),
-        deletedAtMs = obj.optLongOrNull("deletedAtMs")
+        deletedAtMs = obj.optLongOrNull("deletedAtMs"),
+        note = obj.optStringOrNull("note")
     )
 
     private fun messageToJsonObject(conversationId: String, msg: Message): JSONObject = JSONObject().apply {
@@ -536,6 +538,7 @@ object VelaBackupCrypto {
         put("attachments", VelaLocalDatabase.attachmentsToJsonArray(msg.attachments))
         put("reactions", VelaLocalDatabase.reactionsToJsonArray(msg.reactions))
         putNullable("errorMessage", msg.errorMessage)
+        putNullable("note", msg.note)
     }
 
     private fun jsonObjectToMessage(conversationId: String, obj: JSONObject): Message = Message(
@@ -570,7 +573,8 @@ object VelaBackupCrypto {
         reactions = obj.optJSONArray("reactions")
             ?.let { VelaLocalDatabase.jsonArrayToReactions(it) }
             ?: emptyList(),
-        errorMessage = obj.optStringOrNull("errorMessage")
+        errorMessage = obj.optStringOrNull("errorMessage"),
+        note = obj.optStringOrNull("note")
     )
 
     private fun deriveKeyBytes(

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Search
@@ -655,7 +656,9 @@ fun ReactionPickerSheet(
     onFlagSpamOrBlock: (() -> Unit)? = null,
     onCopy: (() -> Unit)? = null,
     onSavePinned: (() -> Unit)? = null,
-    onDelete: (() -> Unit)? = null
+    onDelete: (() -> Unit)? = null,
+    hasNote: Boolean = false,
+    onAddEditNote: (() -> Unit)? = null
 ) {
     val quickEmojis = remember { listOf("❤️", "👍", "👎", "😂", "😮", "😢") }
     var expanded by remember { mutableStateOf(false) }
@@ -867,6 +870,15 @@ fun ReactionPickerSheet(
                             label = if (isStarred) "Remove Star" else "Star Message",
                             testTag = "message_action_star",
                             onClick = onStar
+                        )
+                    }
+
+                    if (onAddEditNote != null) {
+                        SubmenuActionRow(
+                            icon = Icons.Default.EditNote,
+                            label = if (hasNote) "Edit Note" else "Add Note",
+                            testTag = "message_action_note",
+                            onClick = onAddEditNote
                         )
                     }
 

@@ -201,7 +201,8 @@ data class Message(
     val dedupKey: String = "",
     val attachments: List<Attachment> = emptyList(),
     val reactions: List<Reaction> = emptyList(),
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val note: String? = null
 )
 
 data class CustomFolder(
@@ -248,7 +249,8 @@ data class Conversation(
     val lastTransport: MessageTransport = MessageTransport.SMS,
     val rcsCapable: Boolean = false,
     val draftText: String? = null,
-    val deletedAtMs: Long? = null
+    val deletedAtMs: Long? = null,
+    val note: String? = null
 ) {
     val title: String
         get() = displayName?.takeIf { it.isNotBlank() }

@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MarkEmailRead
@@ -125,6 +126,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.fragment.app.FragmentActivity
+import org.velamessages.app.ui.components.NoteEditorDialog
 import org.velamessages.app.platform.notifications.VelaNotificationManager
 import org.velamessages.app.data.Conversation
 import org.velamessages.app.data.DeviceContact
@@ -337,6 +339,7 @@ fun InboxScreen(
         }
     }
     var submenuConversation by remember { mutableStateOf<Conversation?>(null) }
+    var noteTargetConversation by remember { mutableStateOf<Conversation?>(null) }
 
     val searchHits by produceState(
         initialValue = emptyList<org.velamessages.app.data.SearchHit>(),
@@ -1551,6 +1554,15 @@ fun InboxScreen(
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                     InboxSubmenuRow(
+                        icon = Icons.Default.EditNote,
+                        label = if (conv.note.isNullOrBlank()) "Add Note" else "Edit Note",
+                        testTag = "inbox_submenu_note",
+                        onClick = {
+                            noteTargetConversation = conv
+                            submenuConversation = null
+                        }
+                    )
+                    InboxSubmenuRow(
                         icon = Icons.Default.PushPin,
                         label = if (conv.isPinned) "Unpin Conversation" else "Pin Conversation",
                         testTag = "inbox_submenu_pin",
@@ -1612,6 +1624,20 @@ fun InboxScreen(
                 }
             }
         }
+    }
+
+    noteTargetConversation?.let { target ->
+        val live = allConversations.firstOrNull { it.id == target.id } ?: target
+        NoteEditorDialog(
+            title = if (live.note.isNullOrBlank()) "Add Contact Note" else "Edit Contact Note",
+            subtitle = live.title,
+            initialNote = live.note,
+            onSave = { newNote ->
+                repository.setConversationNote(live.id, newNote)
+                noteTargetConversation = null
+            },
+            onDismiss = { noteTargetConversation = null }
+        )
     }
 
     // Interactive Quick Preview modal for photos, files, maps, links, etc.
@@ -2033,6 +2059,31 @@ private fun SwipeableConversationRow(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
+                        }
+                    }
+
+                    if (!conversation.note.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .padding(top = 3.dp)
+                                .testTag("inbox_conv_note_${conversation.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.EditNote,
+                                contentDescription = "Contact note",
+                                tint = Color(0xFFD97706),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = conversation.note,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFD97706),
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
 

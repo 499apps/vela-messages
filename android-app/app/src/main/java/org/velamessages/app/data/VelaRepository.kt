@@ -861,6 +861,23 @@ class VelaRepository(
         persistIncrementalConversations(setOf(conversationId), includeMessages = true)
     }
 
+    fun setConversationNote(conversationId: String, rawNote: String?) {
+        val cleaned = rawNote?.trim()?.takeIf { it.isNotEmpty() }
+        _conversations.update { list ->
+            list.map { if (it.id == conversationId) it.copy(note = cleaned) else it }
+        }
+        persistIncrementalConversations(setOf(conversationId))
+    }
+
+    fun setMessageNote(conversationId: String, messageId: String, rawNote: String?) {
+        val cleaned = rawNote?.trim()?.takeIf { it.isNotEmpty() }
+        _messagesByConversation.update { map ->
+            val msgs = map[conversationId] ?: return@update map
+            map + (conversationId to msgs.map { if (it.id == messageId) it.copy(note = cleaned) else it })
+        }
+        persistIncrementalConversations(setOf(conversationId), includeMessages = true)
+    }
+
     fun softDeleteConversation(conversationId: String) {
         val now = System.currentTimeMillis()
         _conversations.update { list ->
@@ -1627,16 +1644,18 @@ class VelaRepository(
             if (query.category != null && conv.category != query.category) continue
             if (query.folderId != null && query.folderId !in conv.folderIds) continue
             val titleMatches = needle.isNotEmpty() && conv.title.lowercase().contains(needle)
+            val convNoteMatches = needle.isNotEmpty() && (conv.note?.lowercase()?.contains(needle) == true)
 
             for (msg in messages) {
                 if (query.simSlot != null && msg.simSlot != query.simSlot) continue
                 if (query.hasMedia && msg.attachments.isEmpty()) continue
                 if (query.hasLink && !URL_REGEX.containsMatchIn(msg.body)) continue
                 if (needle.isNotEmpty()) {
+                    val msgNoteMatches = msg.note?.lowercase()?.contains(needle) == true
                     val matches = if (ftsCandidateIds != null) {
-                        msg.id in ftsCandidateIds || titleMatches
+                        msg.id in ftsCandidateIds || titleMatches || convNoteMatches || msgNoteMatches
                     } else {
-                        msg.body.lowercase().contains(needle) || titleMatches
+                        msg.body.lowercase().contains(needle) || titleMatches || convNoteMatches || msgNoteMatches
                     }
                     if (!matches) continue
                 }

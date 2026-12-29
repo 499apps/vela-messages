@@ -221,6 +221,7 @@ fun VelaNavHost(
                     starredItems = starred,
                     onOpenMessage = { convId, _ -> navController.navigate(Routes.thread(convId)) },
                     onUnstar = { convId, msgId -> repository.toggleStarMessage(convId, msgId) },
+                    onUpdateMessageNote = { convId, msgId, note -> repository.setMessageNote(convId, msgId, note) },
                     onBack = { navController.popBackStack() }
                 )
             }

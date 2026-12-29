@@ -1,7 +1,9 @@
 package org.velamessages.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,12 +26,14 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -52,26 +56,33 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import org.velamessages.app.data.Attachment
 import org.velamessages.app.data.Conversation
 import org.velamessages.app.data.Message
 import org.velamessages.app.data.MessageDirection
 import org.velamessages.app.ui.components.AvatarBadge
+import org.velamessages.app.ui.components.NoteChipBadge
+import org.velamessages.app.ui.components.NoteEditorDialog
 import org.velamessages.app.ui.components.TransportBadge
 import org.velamessages.app.ui.components.formatExactDateTime
 import org.velamessages.app.ui.components.formatShortTime
 
 private val StarAmber = Color(0xFFF59E0B)
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun StarredMessagesScreen(
     starredItems: List<Pair<Conversation, Message>>,
     onOpenMessage: (conversationId: String, messageId: String) -> Unit,
     onUnstar: (conversationId: String, messageId: String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onUpdateMessageNote: ((conversationId: String, messageId: String, note: String?) -> Unit)? = null
 ) {
     var searchQuery by remember { mutableStateOf("") }
+    var submenuTarget by remember { mutableStateOf<Pair<Conversation, Message>?>(null) }
+    var noteEditorTarget by remember { mutableStateOf<Pair<Conversation, Message>?>(null) }
     val trimmedQuery = searchQuery.trim()
 
     val sortedAndFiltered = remember(starredItems, trimmedQuery) {
@@ -82,6 +93,8 @@ fun StarredMessagesScreen(
                 conv.title.lowercase().contains(qLower) ||
                     msg.senderAddress.lowercase().contains(qLower) ||
                     msg.body.lowercase().contains(qLower) ||
+                    (msg.note?.lowercase()?.contains(qLower) == true) ||
+                    (conv.note?.lowercase()?.contains(qLower) == true) ||
                     (msg.direction == MessageDirection.OUTGOING && "you".contains(qLower)) ||
                     msg.attachments.any { att ->
                         att.fileName?.lowercase()?.contains(qLower) == true
@@ -199,6 +212,12 @@ fun StarredMessagesScreen(
                             conversation = conv,
                             message = msg,
                             onClick = { onOpenMessage(conv.id, msg.id) },
+                            onLongClick = {
+                                if (onUpdateMessageNote != null) submenuTarget = conv to msg
+                            },
+                            onEditNote = if (onUpdateMessageNote != null) {
+                                { noteEditorTarget = conv to msg }
+                            } else null,
                             onUnstar = { onUnstar(conv.id, msg.id) }
                         )
                     }
@@ -206,13 +225,123 @@ fun StarredMessagesScreen(
             }
         }
     }
+
+    submenuTarget?.let { (conv, msg) ->
+        Dialog(
+            onDismissRequest = { submenuTarget = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp),
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 8.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp)
+                        .testTag("starred_message_submenu")
+                ) {
+                    Text(
+                        text = conv.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    )
+                    StarredSubmenuRow(
+                        icon = Icons.Default.EditNote,
+                        label = if (msg.note.isNullOrBlank()) "Add Note" else "Edit Note",
+                        testTag = "starred_submenu_note",
+                        onClick = {
+                            noteEditorTarget = conv to msg
+                            submenuTarget = null
+                        }
+                    )
+                    StarredSubmenuRow(
+                        icon = Icons.AutoMirrored.Filled.ArrowForward,
+                        label = "Open in Chat",
+                        testTag = "starred_submenu_open",
+                        onClick = {
+                            submenuTarget = null
+                            onOpenMessage(conv.id, msg.id)
+                        }
+                    )
+                    StarredSubmenuRow(
+                        icon = Icons.Filled.Star,
+                        label = "Remove Star",
+                        testTag = "starred_submenu_unstar",
+                        tint = StarAmber,
+                        onClick = {
+                            submenuTarget = null
+                            onUnstar(conv.id, msg.id)
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    noteEditorTarget?.let { (conv, msg) ->
+        NoteEditorDialog(
+            title = if (msg.note.isNullOrBlank()) "Add Message Note" else "Edit Message Note",
+            subtitle = msg.body.ifBlank { conv.title },
+            initialNote = msg.note,
+            onSave = { newNote ->
+                onUpdateMessageNote?.invoke(conv.id, msg.id, newNote)
+                noteEditorTarget = null
+            },
+            onDismiss = { noteEditorTarget = null }
+        )
+    }
 }
 
+@Composable
+private fun StarredSubmenuRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    testTag: String,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 12.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Medium,
+            color = tint,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun StarredMessageCard(
     conversation: Conversation,
     message: Message,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
+    onEditNote: (() -> Unit)? = null,
     onUnstar: () -> Unit
 ) {
     val eventTimeMs = message.timestamps.receivedAtMs.takeIf { it > 0L }
@@ -227,7 +356,10 @@ private fun StarredMessageCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .testTag("starred_card_${message.id}"),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
@@ -286,6 +418,19 @@ private fun StarredMessageCard(
                 }
                 Spacer(modifier = Modifier.width(6.dp))
                 TransportBadge(transport = message.transport)
+                if (onEditNote != null) {
+                    IconButton(
+                        onClick = onEditNote,
+                        modifier = Modifier.testTag("starred_note_btn_${message.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.EditNote,
+                            contentDescription = if (message.note.isNullOrBlank()) "Add note" else "Edit note",
+                            tint = if (!message.note.isNullOrBlank()) Color(0xFFD97706)
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 IconButton(
                     onClick = onUnstar,
                     modifier = Modifier.testTag("unstar_${message.id}")
@@ -294,6 +439,31 @@ private fun StarredMessageCard(
                         imageVector = Icons.Filled.Star,
                         contentDescription = "Unstar message",
                         tint = StarAmber
+                    )
+                }
+            }
+
+            if (!conversation.note.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier
+                        .padding(top = 6.dp)
+                        .testTag("starred_contact_note_${message.id}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.EditNote,
+                        contentDescription = "Contact note",
+                        tint = Color(0xFFD97706),
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "Contact note: ${conversation.note}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFD97706),
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -312,6 +482,15 @@ private fun StarredMessageCard(
                 maxLines = 4,
                 overflow = TextOverflow.Ellipsis
             )
+
+            if (!message.note.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                NoteChipBadge(
+                    note = message.note,
+                    testTag = "starred_msg_note_${message.id}",
+                    onClick = onEditNote
+                )
+            }
 
             if (message.attachments.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(8.dp))

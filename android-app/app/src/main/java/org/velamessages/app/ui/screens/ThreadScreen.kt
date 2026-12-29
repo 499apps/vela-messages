@@ -16,6 +16,8 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import org.velamessages.app.ui.components.NoteChipBadge
+import org.velamessages.app.ui.components.NoteEditorDialog
 import org.velamessages.app.platform.notifications.VelaNotificationManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -97,6 +99,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -411,6 +414,8 @@ fun ThreadScreen(
     var showContactSheet by remember { mutableStateOf(false) }
     var showBlockConfirmDialog by remember { mutableStateOf(false) }
     var showThreadMoreMenu by remember { mutableStateOf(false) }
+    var noteTargetMessage by remember { mutableStateOf<Message?>(null) }
+    var showContactNoteDialog by remember { mutableStateOf(false) }
     var showEmojiGifSheet by remember { mutableStateOf(false) }
     var emojiGifInitialTab by remember { mutableStateOf(EmojiGifTab.EMOJI) }
     var showPinnedSnippetsSheet by remember { mutableStateOf(false) }
@@ -999,6 +1004,16 @@ fun ThreadScreen(
                                     showContactSheet = true
                                 }
                             )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(if (conversation?.note.isNullOrBlank()) "Add Contact Note" else "Edit Contact Note")
+                                },
+                                leadingIcon = { Icon(Icons.Default.EditNote, contentDescription = null) },
+                                onClick = {
+                                    showThreadMoreMenu = false
+                                    showContactNoteDialog = true
+                                }
+                            )
                         }
                     }
                 }
@@ -1487,10 +1502,56 @@ fun ThreadScreen(
             }
         }
     ) { padding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+        ) {
+        val activeContactNote = conversation?.note
+        if (!activeContactNote.isNullOrBlank()) {
+            Surface(
+                color = Color(0xFFD97706).copy(alpha = 0.14f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showContactNoteDialog = true }
+                    .testTag("thread_contact_note_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.EditNote,
+                        contentDescription = "Contact note",
+                        tint = Color(0xFFD97706),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Note: $activeContactNote",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "Edit",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFD97706)
+                    )
+                }
+            }
+            HorizontalDivider(color = Color(0xFFD97706).copy(alpha = 0.25f))
+        }
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
         ) {
         if (activeThreadBucket != IndexBucket.CHATS) {
             Column(
@@ -2403,6 +2464,18 @@ fun ThreadScreen(
                         }
                     }
 
+                    // Inline private message note badge (tappable to edit/remove)
+                    if (!msg.note.isNullOrBlank()) {
+                        NoteChipBadge(
+                            note = msg.note,
+                            testTag = "message_note_badge_${msg.id}",
+                            onClick = { noteTargetMessage = msg },
+                            modifier = Modifier
+                                .padding(top = 4.dp)
+                                .widthIn(max = 278.dp)
+                        )
+                    }
+
                     // Inline translated text card under the received bubble
                     if (translateModeEnabled && !isOut && (isMsgTranslating || msgTranslation != null)) {
                         val receiveLang = remember(settings.translateReceiveLang) {
@@ -2588,6 +2661,7 @@ fun ThreadScreen(
             }
         }
         }
+        }
     }
 
     // Expandable full-range Reaction Picker (quick bar + "+" catalog + Star / Forward / Reply / Info)
@@ -2641,6 +2715,11 @@ fun ThreadScreen(
             onDelete = {
                 repository.softDeleteMessage(conversationId, liveTarget.id)
                 Toast.makeText(context, "Message deleted", Toast.LENGTH_SHORT).show()
+                reactionTargetMessage = null
+            },
+            hasNote = !liveTarget.note.isNullOrBlank(),
+            onAddEditNote = {
+                noteTargetMessage = liveTarget
                 reactionTargetMessage = null
             },
             onDismiss = { reactionTargetMessage = null }
@@ -3002,6 +3081,10 @@ fun ThreadScreen(
                         }
                     }
 
+                    if (!liveTarget.note.isNullOrBlank()) {
+                        DetailField("Note", liveTarget.note)
+                    }
+
                     DetailField("Message ID", liveTarget.id)
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -3043,6 +3126,21 @@ fun ThreadScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text("Add Reaction", maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                noteTargetMessage = liveTarget
+                                infoTargetMessage = null
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.EditNote, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (liveTarget.note.isNullOrBlank()) "Add Note" else "Edit Note",
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                         if (target.body.isNotBlank()) {
                             OutlinedButton(
@@ -3332,6 +3430,34 @@ fun ThreadScreen(
                     Text("Cancel")
                 }
             }
+        )
+    }
+
+    noteTargetMessage?.let { target ->
+        val live = allMessages.firstOrNull { it.id == target.id } ?: target
+        NoteEditorDialog(
+            title = if (live.note.isNullOrBlank()) "Add Message Note" else "Edit Message Note",
+            subtitle = live.body.ifBlank { conversation?.title },
+            initialNote = live.note,
+            onSave = { newNote ->
+                repository.setMessageNote(conversationId, live.id, newNote)
+                noteTargetMessage = null
+            },
+            onDismiss = { noteTargetMessage = null }
+        )
+    }
+
+    if (showContactNoteDialog) {
+        val currentNote = conversation?.note
+        NoteEditorDialog(
+            title = if (currentNote.isNullOrBlank()) "Add Contact Note" else "Edit Contact Note",
+            subtitle = conversation?.title,
+            initialNote = currentNote,
+            onSave = { newNote ->
+                repository.setConversationNote(conversationId, newNote)
+                showContactNoteDialog = false
+            },
+            onDismiss = { showContactNoteDialog = false }
         )
     }
 }
