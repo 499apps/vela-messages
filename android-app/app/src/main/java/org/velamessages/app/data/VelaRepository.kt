@@ -1475,7 +1475,10 @@ class VelaRepository(
         whitelist = _whitelist.value,
         scheduledMessages = _scheduledMessages.value,
         cloudTargets = _cloudBackupTargets.value,
-        pinnedSnippets = _pinnedSnippets.value
+        pinnedSnippets = _pinnedSnippets.value,
+        settings = _settings.value.copy(vaultUnlocked = false),
+        recentEmojis = _recentEmojis.value,
+        inboxFilter = _inboxFilter.value
     )
 
     fun restorePersistedSnapshot(snapshot: PersistedSnapshot) {
@@ -1488,6 +1491,19 @@ class VelaRepository(
         _scheduledMessages.value = snapshot.scheduledMessages
         if (snapshot.cloudTargets.isNotEmpty()) _cloudBackupTargets.value = snapshot.cloudTargets
         if (snapshot.pinnedSnippets.isNotEmpty()) _pinnedSnippets.value = snapshot.pinnedSnippets
+        snapshot.settings?.let { restoredSettings ->
+            val safe = restoredSettings.copy(vaultUnlocked = false)
+            _settings.value = safe
+            persistSettings(safe)
+        }
+        if (snapshot.recentEmojis.isNotEmpty()) {
+            _recentEmojis.value = snapshot.recentEmojis
+            prefs?.edit()?.putString("recent_emojis", snapshot.recentEmojis.joinToString("\u001F"))?.apply()
+        }
+        snapshot.inboxFilter?.let { restoredFilter ->
+            _inboxFilter.value = restoredFilter
+            persistInboxFilter(restoredFilter)
+        }
         _dedupKeys.clear()
         snapshot.messagesByConversation.values.flatten().forEach { m ->
             _dedupKeys.add(

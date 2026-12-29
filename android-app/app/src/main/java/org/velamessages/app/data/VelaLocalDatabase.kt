@@ -22,7 +22,10 @@ data class PersistedSnapshot(
     val whitelist: Set<String> = emptySet(),
     val scheduledMessages: List<ScheduledMessage> = emptyList(),
     val cloudTargets: List<CloudBackupTarget> = emptyList(),
-    val pinnedSnippets: List<PinnedSnippet> = emptyList()
+    val pinnedSnippets: List<PinnedSnippet> = emptyList(),
+    val settings: AppSettings? = null,
+    val recentEmojis: List<String> = emptyList(),
+    val inboxFilter: InboxFilterState? = null
 )
 
 /**

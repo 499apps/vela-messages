@@ -611,7 +611,8 @@ data class ExportResult(
     val format: ExportFormat,
     val fileName: String,
     val byteCount: Int,
-    val preview: String
+    val preview: String,
+    val fullPayload: String = ""
 )
 
 // ============================================================================

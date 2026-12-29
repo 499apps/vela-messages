@@ -1,5 +1,7 @@
 package org.velamessages.app.data
 
+import org.json.JSONArray
+import org.json.JSONObject
 import uniffi.vela_core.AttachmentFfi
 import uniffi.vela_core.IncomingMessageInput
 import uniffi.vela_core.OutboundSmsHost
@@ -489,43 +491,117 @@ class RustEngineAdapter : VelaCoreBridge {
     ): ExportResult {
         // UNIFFI_BINDING_HOOK: engine?.exportMessages(format)
         val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val convById = conversations.associateBy { it.id }
         val allMessages = messagesByConversation.values.flatten().sortedBy { it.timestamps.sentAtMs }
         val payload = when (format) {
-            ExportFormat.JSON -> buildString {
-                append("{\"app\":\"Vela Messages\",\"exportedAt\":\"").append(ts).append("\",\"messages\":[")
-                allMessages.forEachIndexed { idx, m ->
-                    if (idx > 0) append(",")
-                    append("{\"id\":\"").append(m.id)
-                        .append("\",\"sender\":\"").append(m.senderAddress.replace("\"", "\\\""))
-                        .append("\",\"sentAtMs\":").append(m.timestamps.sentAtMs)
-                        .append(",\"receivedAtMs\":").append(m.timestamps.receivedAtMs)
-                        .append(",\"body\":\"").append(m.body.replace("\"", "\\\"").replace("\n", "\\n"))
-                        .append("\"}")
+            ExportFormat.JSON -> {
+                val root = JSONObject()
+                root.put("app", "Vela Messages")
+                root.put("exportedAt", ts)
+
+                val convArr = JSONArray()
+                for (c in conversations) {
+                    convArr.put(
+                        JSONObject().apply {
+                            put("id", c.id)
+                            put("title", c.title)
+                            put("participants", VelaLocalDatabase.stringListToJsonArray(c.participants))
+                            put("category", c.category.name)
+                            put("isPinned", c.isPinned)
+                            put("isArchived", c.isArchived)
+                            put("isMuted", c.isMuted)
+                            c.contactTag?.let { put("contactTag", it) }
+                            c.note?.let { put("note", it) }
+                        }
+                    )
                 }
-                append("]}")
+                root.put("conversations", convArr)
+
+                val msgArr = JSONArray()
+                for (m in allMessages) {
+                    val conv = convById[m.conversationId]
+                    msgArr.put(
+                        JSONObject().apply {
+                            put("id", m.id)
+                            put("conversationId", m.conversationId)
+                            put("conversationTitle", conv?.title.orEmpty())
+                            put("sender", m.senderAddress)
+                            put("direction", m.direction.name)
+                            put("transport", m.transport.name)
+                            put("sentAtMs", m.timestamps.sentAtMs)
+                            put("receivedAtMs", m.timestamps.receivedAtMs)
+                            put("isStarred", m.isStarred)
+                            put("body", m.body)
+                            m.note?.let { put("note", it) }
+                            conv?.note?.let { put("contactNote", it) }
+                            put("reactions", VelaLocalDatabase.reactionsToJsonArray(m.reactions))
+                            put("attachments", VelaLocalDatabase.attachmentsToJsonArray(m.attachments))
+                        }
+                    )
+                }
+                root.put("messages", msgArr)
+                root.toString(2)
             }
             ExportFormat.XML -> buildString {
                 append("<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>\n")
                 append("<smses count=\"${allMessages.size}\">\n")
                 allMessages.forEach { m ->
+                    val conv = convById[m.conversationId]
                     val type = if (m.direction == MessageDirection.INCOMING) 1 else 2
-                    val escaped = m.body.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;")
-                    append("  <sms address=\"${m.senderAddress}\" date=\"${m.timestamps.receivedAtMs}\" date_sent=\"${m.timestamps.sentAtMs}\" type=\"$type\" body=\"$escaped\" />\n")
+                    append("  <sms address=\"${xmlEscape(m.senderAddress)}\"")
+                    append(" date=\"${m.timestamps.receivedAtMs}\"")
+                    append(" date_sent=\"${m.timestamps.sentAtMs}\"")
+                    append(" type=\"$type\"")
+                    append(" body=\"${xmlEscape(m.body)}\"")
+                    if (m.isStarred) append(" starred=\"1\"")
+                    if (!m.note.isNullOrBlank()) append(" note=\"${xmlEscape(m.note)}\"")
+                    if (!conv?.note.isNullOrBlank()) append(" contact_note=\"${xmlEscape(conv.note)}\"")
+                    append(" />\n")
                 }
                 append("</smses>")
             }
             ExportFormat.CSV -> buildString {
-                append("id,sender,direction,transport,sent_at_ms,received_at_ms,body\n")
+                append("id,conversation,sender,direction,transport,sent_at_ms,received_at_ms,is_starred,body,message_note,contact_note\n")
                 allMessages.forEach { m ->
-                    val escaped = m.body.replace("\"", "\"\"").replace("\n", " ")
-                    append("${m.id},${m.senderAddress},${m.direction},${m.transport},${m.timestamps.sentAtMs},${m.timestamps.receivedAtMs},\"$escaped\"\n")
+                    val conv = convById[m.conversationId]
+                    append(
+                        listOf(
+                            csvCell(m.id),
+                            csvCell(conv?.title.orEmpty()),
+                            csvCell(m.senderAddress),
+                            csvCell(m.direction.name),
+                            csvCell(m.transport.name),
+                            m.timestamps.sentAtMs.toString(),
+                            m.timestamps.receivedAtMs.toString(),
+                            m.isStarred.toString(),
+                            csvCell(m.body),
+                            csvCell(m.note.orEmpty()),
+                            csvCell(conv?.note.orEmpty())
+                        ).joinToString(",")
+                    )
+                    append("\n")
                 }
             }
             ExportFormat.HTML -> buildString {
                 append("<!doctype html><html><head><meta charset='utf-8'><title>Vela Export</title></head><body>")
-                append("<h1>Vela Messages Export (${conversations.size} conversations)</h1>")
-                allMessages.take(200).forEach { m ->
-                    append("<p><b>${m.senderAddress}</b>: ${m.body.replace("<", "&lt;")}</p>")
+                append("<h1>Vela Messages Export (${conversations.size} conversations, ${allMessages.size} messages)</h1>")
+                val notedConvs = conversations.filter { !it.note.isNullOrBlank() }
+                if (notedConvs.isNotEmpty()) {
+                    append("<h2>Contact Notes</h2><ul>")
+                    notedConvs.forEach { c ->
+                        append("<li><b>${htmlEscape(c.title)}</b>: ${htmlEscape(c.note.orEmpty())}</li>")
+                    }
+                    append("</ul>")
+                }
+                append("<h2>Messages</h2>")
+                allMessages.forEach { m ->
+                    val conv = convById[m.conversationId]
+                    val star = if (m.isStarred) "&#9733; " else ""
+                    append("<p>${star}<b>${htmlEscape(conv?.title.orEmpty())} (${htmlEscape(m.senderAddress)})</b>: ${htmlEscape(m.body)}")
+                    if (!m.note.isNullOrBlank()) {
+                        append("<br/><em>Note: ${htmlEscape(m.note)}</em>")
+                    }
+                    append("</p>")
                 }
                 append("</body></html>")
             }
@@ -534,9 +610,26 @@ class RustEngineAdapter : VelaCoreBridge {
             format = format,
             fileName = "vela_export_$ts.${format.extension}",
             byteCount = payload.toByteArray(Charsets.UTF_8).size,
-            preview = payload.take(360)
+            preview = payload.take(360),
+            fullPayload = payload
         )
     }
+
+    private fun xmlEscape(raw: String): String = raw
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+        .replace("'", "&apos;")
+
+    private fun htmlEscape(raw: String): String = raw
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+
+    private fun csvCell(raw: String): String =
+        "\"" + raw.replace("\"", "\"\"").replace("\r\n", " ").replace("\n", " ").replace("\r", " ") + "\""
 
     private fun matchesRule(
         value: String,

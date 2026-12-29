@@ -80,6 +80,22 @@ fun BackupScreen(
     val scope = rememberCoroutineScope()
     val settings by repository.settings.collectAsState()
     val cloudTargets by repository.cloudBackupTargets.collectAsState()
+    val conversations by repository.conversations.collectAsState()
+    val messagesByConversation by repository.messagesByConversation.collectAsState()
+    val folders by repository.folders.collectAsState()
+    val spamRules by repository.spamRules.collectAsState()
+    val pinnedSnippets by repository.pinnedSnippets.collectAsState()
+
+    val backupSummaryText = remember(conversations, messagesByConversation, folders, spamRules, pinnedSnippets) {
+        val activeConvs = conversations.count { it.deletedAtMs == null }
+        val totalMsgs = messagesByConversation.values.sumOf { it.size }
+        val convNotes = conversations.count { it.deletedAtMs == null && !it.note.isNullOrBlank() }
+        val msgNotes = messagesByConversation.values.sumOf { list -> list.count { !it.note.isNullOrBlank() } }
+        val notesCount = convNotes + msgNotes
+        val starredCount = messagesByConversation.values.sumOf { list -> list.count { it.isStarred } }
+        "Includes $activeConvs chats · $totalMsgs msgs · $notesCount notes · $starredCount starred · " +
+            "${pinnedSnippets.size} pinned · ${folders.size} folders · ${spamRules.size} spam rules · all settings"
+    }
 
     var passphrase by remember { mutableStateOf("") }
     var webDavUrl by remember { mutableStateOf(settings.webDavUrl) }
@@ -180,9 +196,11 @@ fun BackupScreen(
             isWorking = false
             outcome.onSuccess { snap ->
                 repository.restorePersistedSnapshot(snap)
+                val restoredNotes = snap.conversations.count { !it.note.isNullOrBlank() } +
+                    snap.messagesByConversation.values.sumOf { list -> list.count { !it.note.isNullOrBlank() } }
                 Toast.makeText(
                     context,
-                    "Restored ${snap.conversations.size} conversations!",
+                    "Restored ${snap.conversations.size} conversations & $restoredNotes notes!",
                     Toast.LENGTH_LONG
                 ).show()
             }.onFailure { err ->
@@ -296,6 +314,12 @@ fun BackupScreen(
                         "Real AES-256-GCM authenticated encryption (PBKDF2-SHA256 600k rounds + GZIP; VELABAK2 backwards compatible). Stored via Android Keystore for scheduled backups.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = backupSummaryText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.testTag("backup_included_summary")
                     )
                     OutlinedTextField(
                         value = passphrase,

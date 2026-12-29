@@ -43,7 +43,7 @@ object VelaBackupCrypto {
     private const val GCM_TAG_LENGTH_BITS = 128
     private const val GCM_TAG_LENGTH_BYTES = GCM_TAG_LENGTH_BITS / 8
     private const val KEY_LENGTH_BITS = 256
-    private const val FORMAT_VERSION = 3
+    private const val FORMAT_VERSION = 4
     private const val JSON_FORMAT_TAG = "VELA_SNAPSHOT"
 
     private const val KDF_ALGORITHM = "PBKDF2WithHmacSHA256"
@@ -277,6 +277,23 @@ object VelaBackupCrypto {
         }
         root.put("pinnedSnippets", snippetsArray)
 
+        snapshot.settings?.let { s ->
+            root.put("settings", settingsToJsonObject(s))
+        }
+        if (snapshot.recentEmojis.isNotEmpty()) {
+            root.put("recentEmojis", VelaLocalDatabase.stringListToJsonArray(snapshot.recentEmojis))
+        }
+        snapshot.inboxFilter?.let { filter ->
+            root.put(
+                "inboxFilter",
+                JSONObject().apply {
+                    putNullable("category", filter.category?.name)
+                    putNullable("folderId", filter.folderId)
+                    put("unreadOnly", filter.unreadOnly)
+                }
+            )
+        }
+
         return root.toString()
     }
 
@@ -442,6 +459,19 @@ object VelaBackupCrypto {
             }
         }
 
+        val settings = root.optJSONObject("settings")?.let { jsonObjectToSettings(it) }
+        val recentEmojis = root.optJSONArray("recentEmojis")
+            ?.let { VelaLocalDatabase.jsonArrayToStringList(it) }
+            ?: emptyList()
+        val inboxFilter = root.optJSONObject("inboxFilter")?.let { obj ->
+            InboxFilterState(
+                category = obj.optStringOrNull("category")
+                    ?.let { VelaLocalDatabase.enumOrNull<InboxCategory>(it) },
+                folderId = obj.optStringOrNull("folderId"),
+                unreadOnly = obj.optBoolean("unreadOnly", false)
+            )
+        }
+
         return PersistedSnapshot(
             conversations = conversations,
             messagesByConversation = messagesByConversation,
@@ -451,7 +481,104 @@ object VelaBackupCrypto {
             whitelist = whitelist,
             scheduledMessages = scheduledMessages,
             cloudTargets = cloudTargets,
-            pinnedSnippets = pinnedSnippets
+            pinnedSnippets = pinnedSnippets,
+            settings = settings,
+            recentEmojis = recentEmojis,
+            inboxFilter = inboxFilter
+        )
+    }
+
+    private fun settingsToJsonObject(s: AppSettings): JSONObject = JSONObject().apply {
+        put("themeMode", s.themeMode.name)
+        put("amoledBlack", s.amoledBlack)
+        put("dynamicColor", s.dynamicColor)
+        put("fontChoice", s.fontChoice.name)
+        put("fontScale", s.fontScale.toDouble())
+        put("swipeLeftAction", s.swipeLeftAction.name)
+        put("swipeRightAction", s.swipeRightAction.name)
+        put("undoSendSeconds", s.undoSendSeconds)
+        put("otpAutoDeleteHours", s.otpAutoDeleteHours)
+        put("mmsCompressionCapKb", s.mmsCompressionCapKb)
+        put("lockScreenRedaction", s.lockScreenRedaction.name)
+        put("vaultPassphraseConfigured", s.vaultPassphraseConfigured)
+        // Security invariant: never allow a restored backup to unlock Vault automatically.
+        put("vaultUnlocked", false)
+        put("enabledSpamPacks", VelaLocalDatabase.stringListToJsonArray(s.enabledSpamPacks.map { it.name }))
+        put("rcsDirectImsServer", s.rcsDirectImsServer)
+        put("rcsDirectImsUser", s.rcsDirectImsUser)
+        put("rcsDirectImsEnabled", s.rcsDirectImsEnabled)
+        put("rcsMlsE2eeEnabled", s.rcsMlsE2eeEnabled)
+        put("webDavUrl", s.webDavUrl)
+        put("webDavUsername", s.webDavUsername)
+        put("webDavAutoSync", s.webDavAutoSync)
+        put("threadNewestFirst", s.threadNewestFirst)
+        put("compactInbox", s.compactInbox)
+        put("otpCopyAutoMarkRead", s.otpCopyAutoMarkRead)
+        put("sendFallbackReactions", s.sendFallbackReactions)
+        put("screenEffectsEnabled", s.screenEffectsEnabled)
+        put("richLinkPreviewsEnabled", s.richLinkPreviewsEnabled)
+        put("cloudBackupSchedule", s.cloudBackupSchedule.name)
+        put("cloudBackupRetentionCount", s.cloudBackupRetentionCount)
+        put("initialHistoryImportCompleted", s.initialHistoryImportCompleted)
+        put("initialImportPromptDismissed", s.initialImportPromptDismissed)
+        put("blockScreenshots", s.blockScreenshots)
+        put("noAlertHoursEnabled", s.noAlertHoursEnabled)
+        put("noAlertStartMinute", s.noAlertStartMinute)
+        put("noAlertEndMinute", s.noAlertEndMinute)
+        put("translateReceiveLang", s.translateReceiveLang)
+        put("translateSourceLang", s.translateSourceLang)
+        put("translateTargetLang", s.translateTargetLang)
+        put("customLibreTranslateUrl", s.customLibreTranslateUrl)
+    }
+
+    private fun jsonObjectToSettings(obj: JSONObject): AppSettings {
+        val d = AppSettings()
+        val spamPacks = obj.optJSONArray("enabledSpamPacks")
+            ?.let { arr ->
+                VelaLocalDatabase.jsonArrayToStringList(arr)
+                    .mapNotNull { VelaLocalDatabase.enumOrNull<SpamPresetPack>(it) }
+                    .toSet()
+            } ?: d.enabledSpamPacks
+        return AppSettings(
+            themeMode = VelaLocalDatabase.enumOrDefault(obj.optString("themeMode", ""), d.themeMode),
+            amoledBlack = obj.optBoolean("amoledBlack", d.amoledBlack),
+            dynamicColor = obj.optBoolean("dynamicColor", d.dynamicColor),
+            fontChoice = VelaLocalDatabase.enumOrDefault(obj.optString("fontChoice", ""), d.fontChoice),
+            fontScale = if (obj.has("fontScale") && !obj.isNull("fontScale")) obj.optDouble("fontScale", d.fontScale.toDouble()).toFloat() else d.fontScale,
+            swipeLeftAction = VelaLocalDatabase.enumOrDefault(obj.optString("swipeLeftAction", ""), d.swipeLeftAction),
+            swipeRightAction = VelaLocalDatabase.enumOrDefault(obj.optString("swipeRightAction", ""), d.swipeRightAction),
+            undoSendSeconds = obj.optInt("undoSendSeconds", d.undoSendSeconds),
+            otpAutoDeleteHours = obj.optInt("otpAutoDeleteHours", d.otpAutoDeleteHours),
+            mmsCompressionCapKb = obj.optInt("mmsCompressionCapKb", d.mmsCompressionCapKb),
+            lockScreenRedaction = VelaLocalDatabase.enumOrDefault(obj.optString("lockScreenRedaction", ""), d.lockScreenRedaction),
+            vaultPassphraseConfigured = obj.optBoolean("vaultPassphraseConfigured", d.vaultPassphraseConfigured),
+            vaultUnlocked = false,
+            enabledSpamPacks = spamPacks,
+            rcsDirectImsServer = obj.optString("rcsDirectImsServer", d.rcsDirectImsServer),
+            rcsDirectImsUser = obj.optString("rcsDirectImsUser", d.rcsDirectImsUser),
+            rcsDirectImsEnabled = obj.optBoolean("rcsDirectImsEnabled", d.rcsDirectImsEnabled),
+            rcsMlsE2eeEnabled = obj.optBoolean("rcsMlsE2eeEnabled", d.rcsMlsE2eeEnabled),
+            webDavUrl = obj.optString("webDavUrl", d.webDavUrl),
+            webDavUsername = obj.optString("webDavUsername", d.webDavUsername),
+            webDavAutoSync = obj.optBoolean("webDavAutoSync", d.webDavAutoSync),
+            threadNewestFirst = obj.optBoolean("threadNewestFirst", d.threadNewestFirst),
+            compactInbox = obj.optBoolean("compactInbox", d.compactInbox),
+            otpCopyAutoMarkRead = obj.optBoolean("otpCopyAutoMarkRead", d.otpCopyAutoMarkRead),
+            sendFallbackReactions = obj.optBoolean("sendFallbackReactions", d.sendFallbackReactions),
+            screenEffectsEnabled = obj.optBoolean("screenEffectsEnabled", d.screenEffectsEnabled),
+            richLinkPreviewsEnabled = obj.optBoolean("richLinkPreviewsEnabled", d.richLinkPreviewsEnabled),
+            cloudBackupSchedule = VelaLocalDatabase.enumOrDefault(obj.optString("cloudBackupSchedule", ""), d.cloudBackupSchedule),
+            cloudBackupRetentionCount = obj.optInt("cloudBackupRetentionCount", d.cloudBackupRetentionCount),
+            initialHistoryImportCompleted = obj.optBoolean("initialHistoryImportCompleted", d.initialHistoryImportCompleted),
+            initialImportPromptDismissed = obj.optBoolean("initialImportPromptDismissed", d.initialImportPromptDismissed),
+            blockScreenshots = obj.optBoolean("blockScreenshots", d.blockScreenshots),
+            noAlertHoursEnabled = obj.optBoolean("noAlertHoursEnabled", d.noAlertHoursEnabled),
+            noAlertStartMinute = obj.optInt("noAlertStartMinute", d.noAlertStartMinute),
+            noAlertEndMinute = obj.optInt("noAlertEndMinute", d.noAlertEndMinute),
+            translateReceiveLang = obj.optString("translateReceiveLang", d.translateReceiveLang),
+            translateSourceLang = obj.optString("translateSourceLang", d.translateSourceLang),
+            translateTargetLang = obj.optString("translateTargetLang", d.translateTargetLang),
+            customLibreTranslateUrl = obj.optString("customLibreTranslateUrl", d.customLibreTranslateUrl)
         )
     }
 
