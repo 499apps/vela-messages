@@ -333,6 +333,7 @@ data class PassbookCard(
 enum class IndexBucket(val label: String, val shortLabel: String, val rustKey: String) {
     CHATS("Chats", "Chats", "chats"),
     STARRED("Starred", "Starred", "starred"),
+    NOTES("Notes", "Notes", "notes"),
     FOLDERS("Folders", "Folders", "folder"),
     IMAGES("Images", "Photos", "image"),
     VIDEOS("Videos", "Videos", "video"),

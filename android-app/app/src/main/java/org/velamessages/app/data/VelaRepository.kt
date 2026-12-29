@@ -1701,7 +1701,9 @@ class VelaRepository(
                 .filter { (conv, msg) ->
                     q.isEmpty() ||
                         msg.body.lowercase().contains(q) ||
-                        conv.title.lowercase().contains(q)
+                        conv.title.lowercase().contains(q) ||
+                        (msg.note?.lowercase()?.contains(q) == true) ||
+                        (conv.note?.lowercase()?.contains(q) == true)
                 }
                 .map { (conv, msg) ->
                     IndexedEntity(
@@ -1712,10 +1714,59 @@ class VelaRepository(
                         bucket = IndexBucket.STARRED,
                         value = msg.body.ifBlank { "[Attachment]" },
                         displayLabel = "Starred · ${conv.title}",
-                        contextSnippet = msg.body.take(120),
+                        contextSnippet = msg.note?.takeIf { it.isNotBlank() }?.let { "Note: $it" }
+                            ?: msg.body.take(120),
                         timestampMs = msg.timestamps.receivedAtMs
                     )
                 }
+        }
+        if (bucket == IndexBucket.NOTES) {
+            val q = query.trim().lowercase()
+            val results = mutableListOf<IndexedEntity>()
+            for (conv in _conversations.value) {
+                if (conv.deletedAtMs != null) continue
+                val convNote = conv.note?.takeIf { it.isNotBlank() }
+                if (convNote != null &&
+                    (q.isEmpty() || convNote.lowercase().contains(q) || conv.title.lowercase().contains(q))
+                ) {
+                    results.add(
+                        IndexedEntity(
+                            id = "ent_conv_note_${conv.id}",
+                            messageId = "",
+                            conversationId = conv.id,
+                            conversationTitle = conv.title,
+                            bucket = IndexBucket.NOTES,
+                            value = convNote,
+                            displayLabel = "Contact Note · ${conv.title}",
+                            contextSnippet = conv.lastMessagePreview.ifBlank { "Contact note" }.take(120),
+                            timestampMs = conv.lastMessageAtMs
+                        )
+                    )
+                }
+                for (msg in _messagesByConversation.value[conv.id].orEmpty()) {
+                    val msgNote = msg.note?.takeIf { it.isNotBlank() } ?: continue
+                    if (q.isEmpty() ||
+                        msgNote.lowercase().contains(q) ||
+                        msg.body.lowercase().contains(q) ||
+                        conv.title.lowercase().contains(q)
+                    ) {
+                        results.add(
+                            IndexedEntity(
+                                id = "ent_msg_note_${msg.id}",
+                                messageId = msg.id,
+                                conversationId = conv.id,
+                                conversationTitle = conv.title,
+                                bucket = IndexBucket.NOTES,
+                                value = msgNote,
+                                displayLabel = "Message Note · ${conv.title}",
+                                contextSnippet = msg.body.ifBlank { "[Attachment]" }.take(120),
+                                timestampMs = msg.timestamps.receivedAtMs
+                            )
+                        )
+                    }
+                }
+            }
+            return results.sortedByDescending { it.timestampMs }
         }
         if (bucket == IndexBucket.FOLDERS) {
             val q = query.trim().lowercase()
@@ -1755,10 +1806,15 @@ class VelaRepository(
             }
         }
         var starredCount = 0
+        var notesCount = 0
+        for (c in _conversations.value) {
+            if (c.deletedAtMs == null && !c.note.isNullOrBlank()) notesCount++
+        }
         for ((convId, msgs) in _messagesByConversation.value) {
             if (convId !in activeConvIds) continue
             for (m in msgs) {
                 if (m.isStarred) starredCount++
+                if (!m.note.isNullOrBlank()) notesCount++
             }
         }
         var images = 0
@@ -1785,6 +1841,7 @@ class VelaRepository(
         return mapOf(
             IndexBucket.CHATS to activeChats,
             IndexBucket.STARRED to starredCount,
+            IndexBucket.NOTES to notesCount,
             IndexBucket.FOLDERS to _folders.value.size,
             IndexBucket.IMAGES to images,
             IndexBucket.VIDEOS to videos,
@@ -1801,9 +1858,12 @@ class VelaRepository(
     fun conversationIndexBucketCounts(conversationId: String): Map<IndexBucket, Int> {
         val ents = _entitiesByConversationId.value[conversationId].orEmpty()
         val msgs = _messagesByConversation.value[conversationId].orEmpty()
+        val conv = _conversations.value.firstOrNull { it.id == conversationId }
         var starredCount = 0
+        var notesCount = if (!conv?.note.isNullOrBlank()) 1 else 0
         for (m in msgs) {
             if (m.isStarred) starredCount++
+            if (!m.note.isNullOrBlank()) notesCount++
         }
         var images = 0
         var videos = 0
@@ -1829,6 +1889,7 @@ class VelaRepository(
         return mapOf(
             IndexBucket.CHATS to msgs.size,
             IndexBucket.STARRED to starredCount,
+            IndexBucket.NOTES to notesCount,
             IndexBucket.IMAGES to images,
             IndexBucket.VIDEOS to videos,
             IndexBucket.FILES to files,
@@ -1857,7 +1918,8 @@ class VelaRepository(
                 .filter { m ->
                     q.isEmpty() ||
                         m.body.lowercase().contains(q) ||
-                        m.senderAddress.lowercase().contains(q)
+                        m.senderAddress.lowercase().contains(q) ||
+                        (m.note?.lowercase()?.contains(q) == true)
                 }
                 .sortedByDescending { it.timestamps.receivedAtMs }
                 .map { m ->
@@ -1869,10 +1931,58 @@ class VelaRepository(
                         bucket = IndexBucket.STARRED,
                         value = m.body.ifBlank { "[Attachment]" },
                         displayLabel = "Starred Message",
-                        contextSnippet = m.body.take(120),
+                        contextSnippet = m.note?.takeIf { it.isNotBlank() }?.let { "Note: $it" }
+                            ?: m.body.take(120),
                         timestampMs = m.timestamps.receivedAtMs
                     )
                 }
+        }
+        if (bucket == IndexBucket.NOTES) {
+            val conv = _conversations.value.firstOrNull { it.id == conversationId }
+            val convTitle = conv?.title ?: "Conversation"
+            val q = query.trim().lowercase()
+            val results = mutableListOf<IndexedEntity>()
+            val convNote = conv?.note?.takeIf { it.isNotBlank() }
+            if (convNote != null &&
+                (q.isEmpty() || convNote.lowercase().contains(q) || convTitle.lowercase().contains(q))
+            ) {
+                results.add(
+                    IndexedEntity(
+                        id = "ent_conv_note_$conversationId",
+                        messageId = "",
+                        conversationId = conversationId,
+                        conversationTitle = convTitle,
+                        bucket = IndexBucket.NOTES,
+                        value = convNote,
+                        displayLabel = "Contact Note",
+                        contextSnippet = conv.lastMessagePreview.ifBlank { "Contact note" }.take(120),
+                        timestampMs = conv.lastMessageAtMs
+                    )
+                )
+            }
+            for (m in _messagesByConversation.value[conversationId].orEmpty()) {
+                val msgNote = m.note?.takeIf { it.isNotBlank() } ?: continue
+                if (q.isEmpty() ||
+                    msgNote.lowercase().contains(q) ||
+                    m.body.lowercase().contains(q) ||
+                    m.senderAddress.lowercase().contains(q)
+                ) {
+                    results.add(
+                        IndexedEntity(
+                            id = "ent_msg_note_${m.id}",
+                            messageId = m.id,
+                            conversationId = conversationId,
+                            conversationTitle = convTitle,
+                            bucket = IndexBucket.NOTES,
+                            value = msgNote,
+                            displayLabel = "Message Note",
+                            contextSnippet = m.body.ifBlank { "[Attachment]" }.take(120),
+                            timestampMs = m.timestamps.receivedAtMs
+                        )
+                    )
+                }
+            }
+            return results.sortedByDescending { it.timestampMs }
         }
         val scoped = _entitiesByConversationId.value[conversationId].orEmpty()
         return bridge.rankIndexedEntities(scoped, bucket, query)

@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
@@ -96,6 +97,7 @@ import kotlin.math.sin
 fun IndexBucket.icon(): ImageVector = when (this) {
     IndexBucket.CHATS -> Icons.Default.ChatBubble
     IndexBucket.STARRED -> Icons.Default.Star
+    IndexBucket.NOTES -> Icons.Default.EditNote
     IndexBucket.FOLDERS -> Icons.Default.Folder
     IndexBucket.IMAGES -> Icons.Default.Image
     IndexBucket.VIDEOS -> Icons.Default.Videocam
@@ -111,6 +113,7 @@ fun IndexBucket.icon(): ImageVector = when (this) {
 fun IndexBucket.orbColor(): Color = when (this) {
     IndexBucket.CHATS -> Color(0xFF0EA5E9)     // Sky Blue
     IndexBucket.STARRED -> Color(0xFFF59E0B)   // Amber Gold
+    IndexBucket.NOTES -> Color(0xFFD97706)     // Warm Amber
     IndexBucket.FOLDERS -> Color(0xFFF97316)   // Orange
     IndexBucket.IMAGES -> Color(0xFFEAB308)    // Warm Gold
     IndexBucket.VIDEOS -> Color(0xFF06B6D4)    // Cyan

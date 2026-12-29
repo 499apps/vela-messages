@@ -23,6 +23,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.velamessages.app.data.IndexBucket
 import org.velamessages.app.data.SearchQuery
 import org.velamessages.app.data.VelaBackupCrypto
 import org.velamessages.app.data.VelaLocalDatabase
@@ -397,5 +398,172 @@ class NotesFeatureTest {
             db.close()
             context.deleteDatabase(dbName)
         }
+    }
+
+    @Test
+    fun rotaryMenu_includesNotesOrbInInboxAndThread_withLiveCountsAndSearch() {
+        val repo = VelaRepository(seedSampleData = false)
+        val m1 = repo.onIncomingSms(
+            senderAddress = "+14155550701",
+            body = "Booking confirmation",
+            sentAtMs = 1_000L,
+            receivedAtMs = 1_000L,
+            simSubscriptionId = 1,
+            simSlot = 0
+        )!!.first
+        val m2 = repo.onIncomingSms(
+            senderAddress = "+14155550702",
+            body = "House sitting details",
+            sentAtMs = 2_000L,
+            receivedAtMs = 2_000L,
+            simSubscriptionId = 1,
+            simSlot = 0
+        )!!.first
+        repo.setConversationNote(m1.conversationId, "Call before Friday")
+        repo.setMessageNote(m1.conversationId, m1.id, "Passport renewal #901")
+        repo.setMessageNote(m2.conversationId, m2.id, "Garage door PIN")
+
+        assertEquals(3, repo.indexBucketCounts()[IndexBucket.NOTES])
+        assertEquals(2, repo.conversationIndexBucketCounts(m1.conversationId)[IndexBucket.NOTES])
+        assertEquals(3, repo.searchIndexedBucket(IndexBucket.NOTES, "").size)
+        assertEquals(1, repo.searchIndexedBucket(IndexBucket.NOTES, "passport").size)
+        assertEquals(1, repo.searchIndexedBucket(IndexBucket.NOTES, "Friday").size)
+        assertEquals(1, repo.searchConversationIndexedBucket(m1.conversationId, IndexBucket.NOTES, "passport").size)
+        assertEquals(0, repo.searchConversationIndexedBucket(m1.conversationId, IndexBucket.NOTES, "Garage").size)
+
+        val showThread = androidx.compose.runtime.mutableStateOf(false)
+        composeRule.setContent {
+            MaterialTheme {
+                if (!showThread.value) {
+                    InboxScreen(
+                        activity = null,
+                        repository = repo,
+                        onOpenThread = {},
+                        onOpenTrash = {},
+                        onOpenBackup = {},
+                        onOpenRcs = {},
+                        onOpenStarred = {},
+                        onOpenHelp = {},
+                        onOpenSettings = {}
+                    )
+                } else {
+                    ThreadScreen(
+                        activity = null,
+                        repository = repo,
+                        undoSendController = UndoSendController(repo),
+                        conversationId = m1.conversationId,
+                        onBack = {}
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Inbox rotary menu contains Notes orb
+        composeRule.onNodeWithTag("small_rotary_fab").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("rotary_orb_notes", useUnmergedTree = true).assertExists()
+
+        // Thread rotary menu also contains Notes orb
+        composeRule.runOnUiThread { showThread.value = true }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("small_rotary_fab").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("rotary_orb_notes", useUnmergedTree = true).assertExists()
+    }
+
+    @Test
+    fun inboxRotary_selectNotesBucket_displaysAndFiltersContactAndMessageNotes() {
+        val repo = VelaRepository(seedSampleData = false)
+        val m1 = repo.onIncomingSms(
+            senderAddress = "+14155550711",
+            body = "Dentist reminder",
+            sentAtMs = 1_000L,
+            receivedAtMs = 1_000L,
+            simSubscriptionId = 1,
+            simSlot = 0
+        )!!.first
+        repo.setConversationNote(m1.conversationId, "Dr. Patel downtown")
+        repo.setMessageNote(m1.conversationId, m1.id, "Bring insurance card")
+
+        composeRule.setContent {
+            MaterialTheme {
+                InboxScreen(
+                    activity = null,
+                    repository = repo,
+                    onOpenThread = {},
+                    onOpenTrash = {},
+                    onOpenBackup = {},
+                    onOpenRcs = {},
+                    onOpenStarred = {},
+                    onOpenHelp = {},
+                    onOpenSettings = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("small_rotary_fab").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("rotary_orb_notes", useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+        runCatching {
+            composeRule.onNodeWithTag("rotary_center_hub").performClick()
+            composeRule.waitForIdle()
+        }
+
+        composeRule.onNodeWithText("Indexed Notes (2)", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Dr. Patel downtown", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Bring insurance card", substring = true, useUnmergedTree = true).assertIsDisplayed()
+
+        composeRule.onNodeWithTag("inbox_bucket_search_input").performTextInput("insurance")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Indexed Notes (1)", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Bring insurance card", substring = true, useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun threadScreen_inThreadSearch_matchesMessageNoteText() {
+        val repo = VelaRepository(seedSampleData = false)
+        val m1 = repo.onIncomingSms(
+            senderAddress = "+14155550721",
+            body = "Receipt from hardware store",
+            sentAtMs = 1_000L,
+            receivedAtMs = 1_000L,
+            simSubscriptionId = 1,
+            simSlot = 0
+        )!!.first
+        val m2 = repo.onIncomingSms(
+            senderAddress = "+14155550721",
+            body = "Lunch plans tomorrow",
+            sentAtMs = 2_000L,
+            receivedAtMs = 2_000L,
+            simSubscriptionId = 1,
+            simSlot = 0
+        )!!.first
+        repo.setMessageNote(m1.conversationId, m1.id, "tax_deductible_receipt")
+
+        composeRule.setContent {
+            MaterialTheme {
+                ThreadScreen(
+                    activity = null,
+                    repository = repo,
+                    undoSendController = UndoSendController(repo),
+                    conversationId = m1.conversationId,
+                    onBack = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("thread_top_more_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Search in thread").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Search in thread...").performTextInput("tax_deductible")
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("message_bubble_${m1.id}").assertIsDisplayed()
+        composeRule.onNodeWithTag("message_bubble_${m2.id}").assertDoesNotExist()
     }
 }

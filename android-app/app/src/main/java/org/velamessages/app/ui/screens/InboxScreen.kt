@@ -175,6 +175,7 @@ fun InboxScreen(
 ) {
     val context = LocalContext.current
     val allConversations by repository.conversations.collectAsState()
+    val messagesByConv by repository.messagesByConversation.collectAsState()
     val folders by repository.folders.collectAsState()
     val sims by repository.sims.collectAsState()
     val settings by repository.settings.collectAsState()
@@ -292,10 +293,10 @@ fun InboxScreen(
         }
     }
 
-    val bucketCounts = remember(allConversations, folders, indexedEntities) {
+    val bucketCounts = remember(allConversations, messagesByConv, folders, indexedEntities) {
         repository.indexBucketCounts()
     }
-    val bucketResults = remember(activeBucket, bucketSearchText, indexedEntities, folders, allConversations) {
+    val bucketResults = remember(activeBucket, bucketSearchText, indexedEntities, folders, allConversations, messagesByConv) {
         repository.searchIndexedBucket(activeBucket, bucketSearchText)
     }
 
@@ -347,7 +348,8 @@ fun InboxScreen(
         filterMedia,
         filterLinks,
         filterSimSlot,
-        allConversations
+        allConversations,
+        messagesByConv
     ) {
         if (searchText.isBlank() && !filterMedia && !filterLinks && filterSimSlot == null) {
             value = emptyList()
@@ -1001,7 +1003,9 @@ fun InboxScreen(
                         placeholder = { Text("Filter indexed ${activeBucket.label.lowercase()}...") },
                         singleLine = true,
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("inbox_bucket_search_input")
                     )
 
                     LazyColumn(
@@ -1860,6 +1864,16 @@ private fun IndexedEntityCard(
                     IndexBucket.STARRED -> {
                         OutlinedButton(onClick = onOpenEntity, modifier = Modifier.fillMaxWidth()) {
                             Text("Open Starred Message", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    IndexBucket.NOTES -> {
+                        Button(onClick = { onCopy(entity.value) }, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Copy Note", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(onClick = onOpenEntity, modifier = Modifier.fillMaxWidth()) {
+                            Text("Open in Conversation", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     IndexBucket.CHATS, IndexBucket.SETTINGS -> Unit

@@ -236,6 +236,7 @@ import org.velamessages.app.ui.components.formatShortTime
 private val THREAD_ROTARY_BUCKETS = listOf(
     IndexBucket.CHATS,
     IndexBucket.STARRED,
+    IndexBucket.NOTES,
     IndexBucket.IMAGES,
     IndexBucket.VIDEOS,
     IndexBucket.FILES,
@@ -460,10 +461,17 @@ fun ThreadScreen(
         onDispose { voiceRecorder.cancel() }
     }
 
-    val threadBucketCounts = remember(conversationId, threadEntities, allMessages) {
+    val threadBucketCounts = remember(conversationId, threadEntities, allMessages, conversation?.note) {
         repository.conversationIndexBucketCounts(conversationId)
     }
-    val threadBucketResults = remember(conversationId, activeThreadBucket, threadBucketQuery, threadEntities) {
+    val threadBucketResults = remember(
+        conversationId,
+        activeThreadBucket,
+        threadBucketQuery,
+        threadEntities,
+        allMessages,
+        conversation?.note
+    ) {
         repository.searchConversationIndexedBucket(conversationId, activeThreadBucket, threadBucketQuery)
     }
 
@@ -688,7 +696,9 @@ fun ThreadScreen(
     val visibleMessages = remember(allMessages, inThreadQuery, newestFirst, visibleWindowSize) {
         val q = inThreadQuery.trim().lowercase()
         if (q.isNotEmpty()) {
-            val filtered = allMessages.filter { it.body.lowercase().contains(q) }
+            val filtered = allMessages.filter {
+                it.body.lowercase().contains(q) || (it.note?.lowercase()?.contains(q) == true)
+            }
             if (newestFirst) filtered.sortedByDescending { it.timestamps.receivedAtMs }
             else filtered.sortedBy { it.timestamps.receivedAtMs }
         } else {

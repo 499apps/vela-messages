@@ -143,6 +143,9 @@ class VelaComposeUiTest {
 
         composeRule.onNodeWithTag("small_rotary_fab").performClick()
         composeRule.waitForIdle()
+        // Advance dial from Chats(0°) -> Folders -> Images so Images enters the visible 108° arc
+        composeRule.onNodeWithTag("rotary_orb_folder").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("rotary_orb_image").performClick()
         composeRule.waitForIdle()
         // If orb wasn't already focused, tapping it centers it; tap again (or center hub) to open
@@ -238,7 +241,9 @@ class VelaComposeUiTest {
 
         composeRule.onNodeWithTag("small_rotary_fab").performClick()
         composeRule.waitForIdle()
-        // Advance dial from All(0°) -> Videos(80°) -> Files(120°) so Files enters the visible 108° arc
+        // Advance dial from All(0°) -> Images -> Videos -> Files so Files enters the visible 108° arc
+        composeRule.onNodeWithTag("rotary_orb_image").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("rotary_orb_video").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("rotary_orb_file").performClick()

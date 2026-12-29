@@ -63,6 +63,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Forward10
@@ -726,6 +727,28 @@ fun EntityPreviewBanner(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Icon(Icons.Default.Star, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(20.dp))
+                Text(
+                    text = entity.value,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        IndexBucket.NOTES -> Surface(
+            onClick = onQuickPreview,
+            shape = RoundedCornerShape(12.dp),
+            color = Color(0xFFD97706).copy(alpha = 0.14f),
+            border = BorderStroke(1.dp, Color(0xFFD97706).copy(alpha = 0.35f)),
+            modifier = modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Default.EditNote, contentDescription = null, tint = Color(0xFFD97706), modifier = Modifier.size(20.dp))
                 Text(
                     text = entity.value,
                     style = MaterialTheme.typography.bodyMedium,
@@ -3149,6 +3172,7 @@ fun EntityQuickPreviewModal(
                 IndexBucket.PHONES -> "Copy Number"
                 IndexBucket.FOLDERS -> "Copy Folder Name"
                 IndexBucket.STARRED -> "Copy Message"
+                IndexBucket.NOTES -> "Copy Note"
                 IndexBucket.CHATS, IndexBucket.SETTINGS -> "Copy Value"
             }
 
@@ -3290,6 +3314,30 @@ fun EntityQuickPreviewModal(
                                         style = MaterialTheme.typography.bodyMedium,
                                         modifier = Modifier.padding(12.dp)
                                     )
+                                }
+                                IndexBucket.NOTES -> Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0xFFD97706).copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, Color(0xFFD97706).copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.EditNote,
+                                            contentDescription = null,
+                                            tint = Color(0xFFD97706),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Text(
+                                            text = entity.value,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
                                 }
                                 IndexBucket.CHATS, IndexBucket.SETTINGS -> Unit
                             }
