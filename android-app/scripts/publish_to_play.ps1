@@ -6,6 +6,8 @@ param(
     [string]$Status = 'draft',
     [string]$AabPath = '',
     [string]$ReleaseName = '',
+    [int]$ExistingVersionCode = 0,
+    [switch]$ChangesNotSentForReview,
     [switch]$SkipGraphics
 )
 
@@ -21,25 +23,32 @@ if (-not (Test-Path $ServiceAccountJson)) {
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $packageName = 'org.velamessages.app'
 $distDir = Join-Path $repoRoot 'release-dist'
-if ([string]::IsNullOrWhiteSpace($AabPath)) {
-    $latestAab = Get-ChildItem $distDir -Filter 'vela-messages-*-play.aab' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if (-not $latestAab) { throw "No vela-messages-*-play.aab found in $distDir" }
-    $aabPath = $latestAab.FullName
-} else {
-    $aabPath = $AabPath
-}
-if ([string]::IsNullOrWhiteSpace($ReleaseName)) {
-    if ((Split-Path $aabPath -Leaf) -match 'v([0-9]+\.[0-9]+\.[0-9]+)') {
-        $ReleaseName = $Matches[1]
-    } else {
-        $ReleaseName = '1.0.1'
-    }
-}
-$mappingPath = Join-Path $distDir 'mapping.txt'
 $metaDir = Join-Path $repoRoot 'fastlane\metadata\android\en-US'
+$mappingPath = Join-Path $distDir 'mapping.txt'
 
-if (-not (Test-Path $aabPath)) { throw "AAB not found: $aabPath" }
-Write-Output "=== Target AAB: $(Split-Path $aabPath -Leaf) (ReleaseName: $ReleaseName) ==="
+if ($ExistingVersionCode -gt 0) {
+    if ([string]::IsNullOrWhiteSpace($ReleaseName)) {
+        $ReleaseName = "$ExistingVersionCode"
+    }
+    Write-Output "=== Promoting existing versionCode: $ExistingVersionCode (ReleaseName: $ReleaseName) ==="
+} else {
+    if ([string]::IsNullOrWhiteSpace($AabPath)) {
+        $latestAab = Get-ChildItem $distDir -Filter 'vela-messages-*-play.aab' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if (-not $latestAab) { throw "No vela-messages-*-play.aab found in $distDir" }
+        $aabPath = $latestAab.FullName
+    } else {
+        $aabPath = $AabPath
+    }
+    if ([string]::IsNullOrWhiteSpace($ReleaseName)) {
+        if ((Split-Path $aabPath -Leaf) -match 'v([0-9]+\.[0-9]+\.[0-9]+)') {
+            $ReleaseName = $Matches[1]
+        } else {
+            $ReleaseName = '1.0.1'
+        }
+    }
+    if (-not (Test-Path $aabPath)) { throw "AAB not found: $aabPath" }
+    Write-Output "=== Target AAB: $(Split-Path $aabPath -Leaf) (ReleaseName: $ReleaseName) ==="
+}
 
 $sa = Get-Content $ServiceAccountJson -Raw | ConvertFrom-Json
 
@@ -85,25 +94,30 @@ try {
 $editId = $edit.id
 Write-Output "Edit ID: $editId"
 
-Write-Output "=== Uploading AAB ==="
-$bundle = Invoke-RestMethod -Method Post `
-    -Uri "$uploadBase/edits/$editId/bundles?uploadType=media" `
-    -Headers $headers `
-    -ContentType 'application/octet-stream' `
-    -InFile $aabPath
-$versionCode = $bundle.versionCode
-Write-Output "Uploaded versionCode: $versionCode"
+if ($ExistingVersionCode -gt 0) {
+    $versionCode = $ExistingVersionCode
+    Write-Output "=== Using existing uploaded versionCode: $versionCode (skipping AAB & mapping upload) ==="
+} else {
+    Write-Output "=== Uploading AAB ==="
+    $bundle = Invoke-RestMethod -Method Post `
+        -Uri "$uploadBase/edits/$editId/bundles?uploadType=media" `
+        -Headers $headers `
+        -ContentType 'application/octet-stream' `
+        -InFile $aabPath
+    $versionCode = $bundle.versionCode
+    Write-Output "Uploaded versionCode: $versionCode"
 
-if (Test-Path $mappingPath) {
-    Write-Output "=== Uploading R8 mapping.txt ==="
-    try {
-        Invoke-RestMethod -Method Post `
-            -Uri "$uploadBase/edits/$editId/apks/$versionCode/deobfuscationFiles/proguard?uploadType=media" `
-            -Headers $headers `
-            -ContentType 'application/octet-stream' `
-            -InFile $mappingPath | Out-Null
-    } catch {
-        Write-Output "  Note: mapping.txt upload skipped ($($_.ErrorDetails.Message))"
+    if (Test-Path $mappingPath) {
+        Write-Output "=== Uploading R8 mapping.txt ==="
+        try {
+            Invoke-RestMethod -Method Post `
+                -Uri "$uploadBase/edits/$editId/apks/$versionCode/deobfuscationFiles/proguard?uploadType=media" `
+                -Headers $headers `
+                -ContentType 'application/octet-stream' `
+                -InFile $mappingPath | Out-Null
+        } catch {
+            Write-Output "  Note: mapping.txt upload skipped ($($_.ErrorDetails.Message))"
+        }
     }
 }
 
@@ -166,11 +180,23 @@ $trackBody = @{
         }
     )
 } | ConvertTo-Json -Depth 6
-Invoke-RestMethod -Method Put -Uri "$base/edits/$editId/tracks/$Track" -Headers $headers -ContentType 'application/json' -Body $trackBody | Out-Null
+try {
+    Invoke-RestMethod -Method Put -Uri "$base/edits/$editId/tracks/$Track" -Headers $headers -ContentType 'application/json' -Body $trackBody | Out-Null
 
-Write-Output "=== Validating & Committing Edit ==="
-$valResp = Invoke-RestMethod -Method Post -Uri "$base/edits/${editId}:validate" -Headers $headers
-Write-Output "Validated edit ID: $($valResp.id)"
-$commitResp = Invoke-RestMethod -Method Post -Uri "$base/edits/${editId}:commit" -Headers $headers
-Write-Output "Committed edit ID: $($commitResp.id)"
-Write-Output "=== DONE! Released $packageName v$ReleaseName (versionCode $versionCode) to '$Track' ($Status) ==="
+    Write-Output "=== Validating & Committing Edit ==="
+    $valResp = Invoke-RestMethod -Method Post -Uri "$base/edits/${editId}:validate" -Headers $headers
+    Write-Output "Validated edit ID: $($valResp.id)"
+    $commitUri = if ($ChangesNotSentForReview) {
+        "$base/edits/${editId}:commit?changesNotSentForReview=true"
+    } else {
+        "$base/edits/${editId}:commit"
+    }
+    $commitResp = Invoke-RestMethod -Method Post -Uri $commitUri -Headers $headers
+    Write-Output "Committed edit ID: $($commitResp.id)"
+    Write-Output "=== DONE! Released $packageName v$ReleaseName (versionCode $versionCode) to '$Track' ($Status) ==="
+} catch {
+    if ($_.ErrorDetails -and $_.ErrorDetails.Message) {
+        Write-Output "=== PLAY_API_ERROR: $($_.ErrorDetails.Message) ==="
+    }
+    throw
+}

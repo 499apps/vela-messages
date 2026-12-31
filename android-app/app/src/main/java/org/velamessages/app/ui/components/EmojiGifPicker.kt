@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -661,6 +662,16 @@ fun ReactionPickerSheet(
     onAddEditNote: (() -> Unit)? = null
 ) {
     val quickEmojis = remember { listOf("❤️", "👍", "👎", "😂", "😮", "😢") }
+    val quickEmojiSet = remember(quickEmojis) { quickEmojis.toSet() }
+    val recentRowEmojis = remember(recentEmojis, quickEmojiSet) {
+        recentEmojis
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it !in quickEmojiSet }
+            .distinct()
+            .take(12)
+            .toList()
+    }
     var expanded by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf(EmojiCategory.RECENT) }
@@ -692,9 +703,11 @@ fun ReactionPickerSheet(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Quick reactions row + expand button
+                // Row 1: Top common reactions + expand button
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("reaction_common_emojis_row"),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -723,6 +736,45 @@ fun ReactionPickerSheet(
                             contentDescription = "More emojis",
                             modifier = Modifier.size(20.dp)
                         )
+                    }
+                }
+
+                // Row 2: Recently used emojis ordered most-recently-used first (hidden when full catalog is expanded)
+                if (!expanded && recentRowEmojis.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Recently used",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                        LazyRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("reaction_recent_emojis_row"),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            itemsIndexed(
+                                items = recentRowEmojis,
+                                key = { _, emoji -> emoji }
+                            ) { index, emoji ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f))
+                                        .clickable { onSelectEmoji(emoji) }
+                                        .testTag("reaction_recent_emoji_$index"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(text = emoji, fontSize = 22.sp)
+                                }
+                            }
+                        }
                     }
                 }
 

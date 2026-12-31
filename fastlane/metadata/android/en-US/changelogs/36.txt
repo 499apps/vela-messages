@@ -1,0 +1,3 @@
+Recently Used Emoji Row in Message Menu:
+- Press-and-hold on any message now shows a second scrollable row of your recently used emojis ordered most-recently-used first (excluding the top common reactions row), right above the message actions submenu.
+- Tapping any recent emoji reacts immediately and bumps it to the front.
