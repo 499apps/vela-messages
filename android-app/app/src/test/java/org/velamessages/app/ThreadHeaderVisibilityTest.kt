@@ -78,6 +78,7 @@ class ThreadHeaderVisibilityTest {
         )
 
         val actionTags = listOf(
+            "thread_top_theme_button",
             "thread_translate_toggle_button",
             "thread_top_block_button",
             "thread_top_more_button"

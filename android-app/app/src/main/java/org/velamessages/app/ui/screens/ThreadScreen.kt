@@ -17,6 +17,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import org.velamessages.app.ui.components.AvatarBadge
+import org.velamessages.app.ui.components.ChatThemePickerDialog
 import org.velamessages.app.ui.components.NoteChipBadge
 import org.velamessages.app.ui.components.NoteEditorDialog
 import org.velamessages.app.platform.notifications.VelaNotificationManager
@@ -106,6 +107,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
@@ -395,7 +397,14 @@ fun ThreadScreen(
     val recentEmojis by repository.recentEmojis.collectAsState()
     val pinnedSnippets by repository.pinnedSnippets.collectAsState()
     val activeVoicePlayback by VelaVoicePlayerController.state.collectAsState()
-    val activeSkin = remember(settings.activeSkinId) { VelaSkinCatalog.resolveSkinById(settings.activeSkinId) }
+    val effectiveSkinId = customization.skinId ?: settings.activeSkinId
+    val activeSkin = remember(effectiveSkinId) { VelaSkinCatalog.resolveSkinById(effectiveSkinId) }
+    val effectiveScrimAlpha = customization.wallpaperScrimAlpha ?: settings.wallpaperScrimAlpha
+    val effectiveCustomWallpaperPath = when {
+        effectiveSkinId != VelaSkinCatalog.CUSTOM_PHOTO_SKIN_ID -> ""
+        customization.skinId != null -> customization.customWallpaperPath.orEmpty()
+        else -> settings.customWallpaperPath
+    }
     val hasActiveSkin = activeSkin.id != VelaSkinCatalog.DEFAULT_SKIN_ID
     val systemDark = isSystemInDarkTheme()
     val isDarkUi = when (settings.themeMode) {
@@ -436,6 +445,7 @@ fun ThreadScreen(
     var selectedMessageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showScheduleDialog by remember { mutableStateOf(false) }
     var showContactSheet by remember { mutableStateOf(false) }
+    var showChatThemeDialog by remember(conversationId) { mutableStateOf(false) }
     var showBlockConfirmDialog by remember { mutableStateOf(false) }
     var showThreadMoreMenu by remember { mutableStateOf(false) }
     var noteTargetMessage by remember { mutableStateOf<Message?>(null) }
@@ -1049,6 +1059,19 @@ fun ThreadScreen(
                                     }
                                 }
                                 IconButton(
+                                    onClick = { showChatThemeDialog = true },
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .testTag("thread_top_theme_button")
+                                ) {
+                                    Icon(
+                                        Icons.Default.Palette,
+                                        contentDescription = "Chat theme",
+                                        tint = if (customization.skinId != null) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(
                                     onClick = { translateModeEnabled = !translateModeEnabled },
                                     modifier = Modifier
                                         .size(40.dp)
@@ -1120,6 +1143,14 @@ fun ThreadScreen(
                                             onClick = {
                                                 showThreadMoreMenu = false
                                                 showContactSheet = true
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Chat theme & skin") },
+                                            leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null) },
+                                            onClick = {
+                                                showThreadMoreMenu = false
+                                                showChatThemeDialog = true
                                             }
                                         )
                                         val savePhoneNumber = if (conversation != null && !conversation.isGroup) {
@@ -1715,9 +1746,9 @@ fun ThreadScreen(
             if (hasActiveSkin) {
                 ChatSkinBackdrop(
                     skin = activeSkin,
-                    scrimAlpha = settings.wallpaperScrimAlpha,
+                    scrimAlpha = effectiveScrimAlpha,
                     isDark = isDarkUi,
-                    customWallpaperPath = settings.customWallpaperPath,
+                    customWallpaperPath = effectiveCustomWallpaperPath,
                     modifier = Modifier.matchParentSize()
                 )
             }
@@ -2974,6 +3005,46 @@ fun ThreadScreen(
                     Toast.makeText(context, "Attached ${items.size} item(s)", Toast.LENGTH_SHORT).show()
                 }
             }
+        )
+    }
+
+    // Per-chat / per-contact theme & skin picker dialog
+    if (showChatThemeDialog) {
+        val dialogTitle = conversation?.title?.takeIf { it.isNotBlank() && it != "Unknown" }
+            ?: allMessages.firstOrNull {
+                it.direction == MessageDirection.INCOMING && it.senderAddress.isNotBlank()
+            }?.senderAddress
+            ?: conversation?.participants?.firstOrNull()?.takeIf { it.isNotBlank() }
+            ?: "Conversation"
+        ChatThemePickerDialog(
+            contactTitle = dialogTitle,
+            conversationId = conversationId,
+            settings = settings,
+            customization = customization,
+            isDark = isDarkUi,
+            onApplyChatTheme = { skinId, scrimAlpha, customPath ->
+                repository.updateThreadCustomization(
+                    customization.copy(
+                        skinId = skinId,
+                        wallpaperScrimAlpha = scrimAlpha,
+                        customWallpaperPath = customPath ?: customization.customWallpaperPath
+                    )
+                )
+                showChatThemeDialog = false
+                Toast.makeText(context, "Applied theme for $dialogTitle", Toast.LENGTH_SHORT).show()
+            },
+            onResetToGlobalTheme = {
+                repository.updateThreadCustomization(
+                    customization.copy(
+                        skinId = null,
+                        wallpaperScrimAlpha = null,
+                        customWallpaperPath = null
+                    )
+                )
+                showChatThemeDialog = false
+                Toast.makeText(context, "Using global theme for $dialogTitle", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { showChatThemeDialog = false }
         )
     }
 

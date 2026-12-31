@@ -223,7 +223,10 @@ data class ThreadCustomization(
     val isVip: Boolean = false,
     val defaultSimSubscriptionId: Int? = null,
     val preferredTransport: MessageTransport? = null,
-    val redactionOverride: LockScreenRedaction? = null
+    val redactionOverride: LockScreenRedaction? = null,
+    val skinId: String? = null,
+    val wallpaperScrimAlpha: Float? = null,
+    val customWallpaperPath: String? = null
 )
 
 data class Conversation(
@@ -494,7 +497,7 @@ data class AppSettings(
     val customLibreTranslateUrl: String = "",
     val activeSkinId: String = "default",
     val wallpaperScrimAlpha: Float = 0.48f,
-    val applySkinToInbox: Boolean = false,
+    val applySkinToInbox: Boolean = true,
     val customWallpaperPath: String = ""
 )
 

@@ -94,6 +94,7 @@ import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -465,8 +466,30 @@ fun InboxScreen(
         }
     }
 
+    val inboxDark = when (settings.themeMode) {
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
+    val activeInboxSkin = remember(settings.activeSkinId) {
+        VelaSkinCatalog.resolveSkinById(settings.activeSkinId)
+    }
+    val showInboxBackdrop = settings.applySkinToInbox &&
+        activeInboxSkin.id != VelaSkinCatalog.DEFAULT_SKIN_ID
+
     Box(modifier = Modifier.fillMaxSize()) {
+        if (showInboxBackdrop) {
+            ChatSkinBackdrop(
+                skin = activeInboxSkin,
+                scrimAlpha = settings.wallpaperScrimAlpha,
+                isDark = inboxDark,
+                customWallpaperPath = settings.customWallpaperPath,
+                extraFrostBoost = 0.10f,
+                modifier = Modifier.matchParentSize()
+            )
+        }
     Scaffold(
+        containerColor = if (showInboxBackdrop) Color.Transparent else MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             if (selectedConvIds.isNotEmpty()) {
@@ -535,6 +558,13 @@ fun InboxScreen(
                 )
             } else {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = if (showInboxBackdrop) {
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.62f)
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    }
+                ),
                 title = {
                     if (!searchExpanded) {
                         Column {
@@ -674,32 +704,11 @@ fun InboxScreen(
             }
         }
     ) { padding ->
-        val inboxDark = when (settings.themeMode) {
-            ThemeMode.SYSTEM -> isSystemInDarkTheme()
-            ThemeMode.LIGHT -> false
-            ThemeMode.DARK -> true
-        }
-        val activeInboxSkin = remember(settings.activeSkinId) {
-            VelaSkinCatalog.resolveSkinById(settings.activeSkinId)
-        }
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            if (settings.applySkinToInbox && activeInboxSkin.id != VelaSkinCatalog.DEFAULT_SKIN_ID) {
-                ChatSkinBackdrop(
-                    skin = activeInboxSkin,
-                    scrimAlpha = settings.wallpaperScrimAlpha,
-                    isDark = inboxDark,
-                    customWallpaperPath = settings.customWallpaperPath,
-                    extraFrostBoost = 0.28f,
-                    modifier = Modifier.matchParentSize()
-                )
-            }
-            Column(
-                modifier = Modifier.fillMaxSize()
-            ) {
             if (!isDefaultSms && !searchExpanded) {
                 Card(
                     modifier = Modifier
@@ -1409,6 +1418,7 @@ fun InboxScreen(
                                 sims = sims,
                                 compact = settings.compactInbox,
                                 isSelected = isSelected,
+                                hasWallpaperBackdrop = showInboxBackdrop,
                                 swipeLeftAction = settings.swipeLeftAction,
                                 swipeRightAction = settings.swipeRightAction,
                                 onSwipe = { action -> handleSwipeWithUndo(conv, action) },
@@ -1454,6 +1464,7 @@ fun InboxScreen(
                                 sims = sims,
                                 compact = settings.compactInbox,
                                 isSelected = isSelected,
+                                hasWallpaperBackdrop = showInboxBackdrop,
                                 swipeLeftAction = settings.swipeLeftAction,
                                 swipeRightAction = settings.swipeRightAction,
                                 onSwipe = { action -> handleSwipeWithUndo(conv, action) },
@@ -1487,7 +1498,6 @@ fun InboxScreen(
                     }
                 }
             }
-        }
         }
     }
 
@@ -1942,6 +1952,7 @@ private fun SwipeableConversationRow(
     sims: List<SimInfo>,
     compact: Boolean = false,
     isSelected: Boolean = false,
+    hasWallpaperBackdrop: Boolean = false,
     swipeLeftAction: SwipeAction,
     swipeRightAction: SwipeAction,
     onSwipe: (SwipeAction) -> Unit,
@@ -1967,27 +1978,29 @@ private fun SwipeableConversationRow(
     SwipeToDismissBox(
         state = dismissState,
         backgroundContent = {
-            val isStart = dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd
-            val action = if (isStart) swipeRightAction else swipeLeftAction
-            val bgColor = when (action) {
-                SwipeAction.DELETE -> Color(0xFFB91C1C)
-                SwipeAction.ARCHIVE -> Color(0xFF0369A1)
-                SwipeAction.MARK_READ_UNREAD -> Color(0xFF047857)
-                else -> MaterialTheme.colorScheme.surfaceVariant
-            }
-            val icon = when (action) {
-                SwipeAction.DELETE -> Icons.Default.Delete
-                SwipeAction.ARCHIVE -> Icons.Default.Archive
-                else -> Icons.Default.MarkEmailRead
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(bgColor)
-                    .padding(horizontal = 24.dp),
-                contentAlignment = if (isStart) Alignment.CenterStart else Alignment.CenterEnd
-            ) {
-                Icon(icon, contentDescription = action.label, tint = Color.White)
+            if (dismissState.dismissDirection != SwipeToDismissBoxValue.Settled) {
+                val isStart = dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd
+                val action = if (isStart) swipeRightAction else swipeLeftAction
+                val bgColor = when (action) {
+                    SwipeAction.DELETE -> Color(0xFFB91C1C)
+                    SwipeAction.ARCHIVE -> Color(0xFF0369A1)
+                    SwipeAction.MARK_READ_UNREAD -> Color(0xFF047857)
+                    else -> MaterialTheme.colorScheme.surfaceVariant
+                }
+                val icon = when (action) {
+                    SwipeAction.DELETE -> Icons.Default.Delete
+                    SwipeAction.ARCHIVE -> Icons.Default.Archive
+                    else -> Icons.Default.MarkEmailRead
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(bgColor)
+                        .padding(horizontal = 24.dp),
+                    contentAlignment = if (isStart) Alignment.CenterStart else Alignment.CenterEnd
+                ) {
+                    Icon(icon, contentDescription = action.label, tint = Color.White)
+                }
             }
         }
     ) {
@@ -2000,6 +2013,9 @@ private fun SwipeableConversationRow(
                     onLongClick = onLongClick
                 ),
             color = when {
+                hasWallpaperBackdrop && isSelected -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.60f)
+                hasWallpaperBackdrop && conversation.unreadCount > 0 -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.52f)
+                hasWallpaperBackdrop -> MaterialTheme.colorScheme.surface.copy(alpha = 0.34f)
                 isSelected -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
                 conversation.unreadCount > 0 -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
                 else -> MaterialTheme.colorScheme.surface

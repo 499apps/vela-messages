@@ -2418,7 +2418,7 @@ class VelaRepository(
             customLibreTranslateUrl = p.getString("custom_libre_translate_url", "").orEmpty(),
             activeSkinId = p.getString("active_skin_id", "default").orEmpty().ifBlank { "default" },
             wallpaperScrimAlpha = p.getFloat("wallpaper_scrim_alpha", 0.48f).coerceIn(0.15f, 0.80f),
-            applySkinToInbox = p.getBoolean("apply_skin_to_inbox", false),
+            applySkinToInbox = p.getBoolean("apply_skin_to_inbox", true),
             customWallpaperPath = p.getString("custom_wallpaper_path", "").orEmpty()
         )
     }

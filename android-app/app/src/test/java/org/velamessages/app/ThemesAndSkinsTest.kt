@@ -10,6 +10,7 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -21,6 +22,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -31,11 +33,13 @@ import org.robolectric.annotation.Config
 import org.velamessages.app.data.AppSettings
 import org.velamessages.app.data.ThreadCustomization
 import org.velamessages.app.data.VelaBackupCrypto
+import org.velamessages.app.data.VelaLocalDatabase
 import org.velamessages.app.data.VelaRepository
 import org.velamessages.app.data.VelaSkinCatalog
 import org.velamessages.app.platform.background.UndoSendController
 import org.velamessages.app.platform.media.ThemeWallpaperRepository
 import org.velamessages.app.ui.components.resolveSkinBubbleColors
+import org.velamessages.app.ui.screens.InboxScreen
 import org.velamessages.app.ui.screens.SettingsScreen
 import org.velamessages.app.ui.screens.ThreadScreen
 import org.velamessages.app.ui.theme.VelaTheme
@@ -248,27 +252,81 @@ class ThemesAndSkinsTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("themes_live_preview_card").assertIsDisplayed()
-        composeRule.onNodeWithTag("themes_scrim_slider").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("themes_apply_inbox_toggle").performScrollTo()
-        composeRule.onNodeWithContentDescription("Apply subtly to Inbox list").performClick()
-        composeRule.waitForIdle()
-        assertTrue(repo.settings.value.applySkinToInbox)
 
-        composeRule.onNodeWithTag("themes_filter_minimal").performScrollTo().performClick()
+        // Verify horizontal swipeable artwork carousel layout (side-by-side, same Y row)
+        composeRule.onNodeWithTag("themes_skin_carousel").performScrollTo().assertIsDisplayed()
+        val card0 = composeRule.onNodeWithTag("skin_card_default").getUnclippedBoundsInRoot()
+        val card1 = composeRule.onNodeWithTag("skin_card_builtin_aurora").getUnclippedBoundsInRoot()
+        assertTrue("Expected horizontal carousel: card0.left=${card0.left} < card1.left=${card1.left}", card0.left < card1.left)
+        assertTrue("Expected cards aligned horizontally: card0.top=${card0.top}, card1.top=${card1.top}", kotlin.math.abs((card0.top - card1.top).value) < 4f)
+
+        // Select -> Preview -> Explicit Apply Theme button flow
+        composeRule.onNodeWithTag("skin_card_builtin_aurora").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("skin_card_builtin_aurora").performScrollTo().performClick()
+        assertEquals("Selecting in carousel should preview without committing yet", "default", repo.settings.value.activeSkinId)
+
+        composeRule.onNodeWithTag("themes_apply_button").performScrollTo().assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertEquals("builtin_aurora", repo.settings.value.activeSkinId)
 
+        // Verify Inbox toggle defaults to ON and toggles OFF cleanly
+        assertTrue(repo.settings.value.applySkinToInbox)
+        composeRule.onNodeWithTag("themes_scrim_slider").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("themes_apply_inbox_toggle").performScrollTo()
+        composeRule.onNodeWithContentDescription("Show on Inbox list").performClick()
+        composeRule.waitForIdle()
+        assertFalse(repo.settings.value.applySkinToInbox)
+
         composeRule.onNodeWithTag("themes_filter_nasa").performScrollTo().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("skin_card_nasa_pillars").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("skin_card_nasa_pillars").assertIsDisplayed()
 
         composeRule.onNodeWithTag("themes_filter_fine_art").performScrollTo().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("skin_card_art_starry_night").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("skin_card_art_starry_night").assertIsDisplayed()
 
         composeRule.onNodeWithTag("themes_storage_card").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun inboxScreen_withAppliedSkin_showsBackdropByDefault_andHidesWhenToggleOff() {
+        val repo = VelaRepository(seedSampleData = false)
+        repo.updateSettings { it.copy(activeSkinId = "builtin_starfield") }
+        val conv = repo.onIncomingSms(
+            senderAddress = "+14155550177",
+            body = "Check out the new theme!",
+            sentAtMs = 1_000L,
+            receivedAtMs = 1_000L,
+            simSubscriptionId = 1,
+            simSlot = 0
+        )!!.first.conversationId
+
+        composeRule.setContent {
+            VelaTheme(settings = repo.settings.value) {
+                InboxScreen(
+                    activity = null,
+                    repository = repo,
+                    onOpenThread = {},
+                    onOpenTrash = {},
+                    onOpenBackup = {},
+                    onOpenRcs = {},
+                    onOpenStarred = {},
+                    onOpenHelp = {},
+                    onOpenSettings = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // By default applySkinToInbox == true, so backdrop MUST show on the main messages screen
+        assertTrue(repo.settings.value.applySkinToInbox)
+        composeRule.onNodeWithTag("chat_skin_backdrop").assertIsDisplayed()
+        composeRule.onNodeWithTag("inbox_conv_row_$conv").assertIsDisplayed()
+
+        // Turning the toggle OFF immediately hides the backdrop on Inbox
+        repo.updateSettings { it.copy(applySkinToInbox = false) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat_skin_backdrop").assertDoesNotExist()
     }
 
     @Test
@@ -367,5 +425,174 @@ class ThemesAndSkinsTest {
             "Expected 0 bundled wallpaper raster images in res/, found: ${rasterFiles.map { it.name }}",
             rasterFiles.isEmpty()
         )
+    }
+
+    @Test
+    fun threadScreen_topBarThemeIcon_opensCarouselDialogAppliesPerChatSkinAndResetsToGlobal() {
+        val repo = VelaRepository(seedSampleData = false)
+        val convA = repo.onIncomingSms(
+            senderAddress = "+14155550111",
+            body = "Chat A message",
+            sentAtMs = 1_000L,
+            receivedAtMs = 1_000L,
+            simSubscriptionId = 1,
+            simSlot = 0,
+            displayName = "Alice"
+        )!!.first.conversationId
+        val convB = repo.onIncomingSms(
+            senderAddress = "+14155550122",
+            body = "Chat B message",
+            sentAtMs = 2_000L,
+            receivedAtMs = 2_000L,
+            simSubscriptionId = 1,
+            simSlot = 0,
+            displayName = "Bob"
+        )!!.first.conversationId
+
+        composeRule.setContent {
+            VelaTheme(settings = repo.settings.value) {
+                ThreadScreen(
+                    activity = null,
+                    repository = repo,
+                    undoSendController = UndoSendController(repo),
+                    conversationId = convA,
+                    onBack = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Verify top-bar Theme icon is visible and positioned below contact title
+        val titleBounds = composeRule.onNodeWithTag("thread_header_contact_title", useUnmergedTree = true)
+            .getUnclippedBoundsInRoot()
+        val themeBtnBounds = composeRule.onNodeWithTag("thread_top_theme_button")
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected thread_top_theme_button (top=${themeBtnBounds.top}) below contact title (bottom=${titleBounds.bottom})",
+            themeBtnBounds.top >= titleBounds.bottom
+        )
+
+        // Global is default, so no backdrop initially
+        composeRule.onNodeWithTag("chat_skin_backdrop").assertDoesNotExist()
+
+        // Open per-chat theme picker dialog
+        composeRule.onNodeWithTag("thread_top_theme_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("thread_theme_picker_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat_theme_preview_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat_theme_carousel").performScrollTo().assertIsDisplayed()
+
+        val card0 = composeRule.onNodeWithTag("chat_skin_card_default").getUnclippedBoundsInRoot()
+        val card1 = composeRule.onNodeWithTag("chat_skin_card_builtin_aurora").getUnclippedBoundsInRoot()
+        assertTrue("Expected horizontal carousel: card0.left=${card0.left} < card1.left=${card1.left}", card0.left < card1.left)
+        assertTrue(
+            "Expected cards aligned horizontally: card0.top=${card0.top}, card1.top=${card1.top}",
+            kotlin.math.abs((card0.top - card1.top).value) < 4f
+        )
+
+        // Selecting previews without persisting yet
+        composeRule.onNodeWithTag("chat_skin_card_builtin_aurora").performClick()
+        composeRule.waitForIdle()
+        assertNull("Preview tap must not commit per-chat theme yet", repo.customizationFor(convA).skinId)
+
+        // Explicit Apply commits only to Chat A
+        composeRule.onNodeWithTag("chat_theme_apply_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals("builtin_aurora", repo.customizationFor(convA).skinId)
+        assertEquals("default", repo.settings.value.activeSkinId)
+        assertNull(repo.customizationFor(convB).skinId)
+        composeRule.onNodeWithTag("chat_skin_backdrop").assertIsDisplayed()
+
+        // Reset back to global theme
+        composeRule.onNodeWithTag("thread_top_theme_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat_theme_reset_global_button").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertNull(repo.customizationFor(convA).skinId)
+        composeRule.onNodeWithTag("chat_skin_backdrop").assertDoesNotExist()
+    }
+
+    @Test
+    fun threadScreen_perChatDefaultOverride_hidesGlobalWallpaperForSingleChat() {
+        val repo = VelaRepository(seedSampleData = false)
+        repo.updateSettings { it.copy(activeSkinId = "builtin_starfield") }
+        val convA = repo.onIncomingSms(
+            senderAddress = "+14155550133",
+            body = "Clean thread please",
+            sentAtMs = 1_000L,
+            receivedAtMs = 1_000L,
+            simSubscriptionId = 1,
+            simSlot = 0
+        )!!.first.conversationId
+        repo.updateThreadCustomization(
+            ThreadCustomization(
+                conversationId = convA,
+                skinId = VelaSkinCatalog.DEFAULT_SKIN_ID
+            )
+        )
+
+        composeRule.setContent {
+            VelaTheme(settings = repo.settings.value) {
+                ThreadScreen(
+                    activity = null,
+                    repository = repo,
+                    undoSendController = UndoSendController(repo),
+                    conversationId = convA,
+                    onBack = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("chat_skin_backdrop").assertDoesNotExist()
+    }
+
+    @Test
+    fun perChatThemeCustomization_persistsAcrossSqliteV5ReloadAndVelabakBackup() {
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        val dbName = "vela_per_chat_theme_test.db"
+        ctx.deleteDatabase(dbName)
+        val db = VelaLocalDatabase(ctx, databaseName = dbName)
+        try {
+            val repo = VelaRepository(localDb = db, seedSampleData = false)
+            val convId = repo.onIncomingSms(
+                senderAddress = "+14155550144",
+                body = "Art thread",
+                sentAtMs = 1_000L,
+                receivedAtMs = 1_000L,
+                simSubscriptionId = 1,
+                simSlot = 0
+            )!!.first.conversationId
+            val customPath = "/data/user/0/org.velamessages.app/files/vela_themes/custom_chat_$convId.webp"
+            repo.updateThreadCustomization(
+                ThreadCustomization(
+                    conversationId = convId,
+                    skinId = "art_starry_night",
+                    wallpaperScrimAlpha = 0.58f,
+                    customWallpaperPath = customPath
+                )
+            )
+            repo.persistNowSyncForTest()
+
+            // Reload directly from SQLite v5
+            val reloadedCustom = db.loadSnapshot().customizations[convId]
+            assertNotNull(reloadedCustom)
+            assertEquals("art_starry_night", reloadedCustom!!.skinId)
+            assertEquals(0.58f, reloadedCustom.wallpaperScrimAlpha!!, 0.001f)
+            assertEquals(customPath, reloadedCustom.customWallpaperPath)
+
+            // Round-trip through encrypted .velabak archive
+            val archive = VelaBackupCrypto.encryptSnapshot(repo.exportPersistedSnapshot(), "ChatTheme#2026")
+            val restoredSnap = VelaBackupCrypto.decryptSnapshot(archive, "ChatTheme#2026")
+            val restoredCustom = restoredSnap.customizations[convId]
+            assertNotNull(restoredCustom)
+            assertEquals("art_starry_night", restoredCustom!!.skinId)
+            assertEquals(0.58f, restoredCustom.wallpaperScrimAlpha!!, 0.001f)
+            assertEquals(customPath, restoredCustom.customWallpaperPath)
+        } finally {
+            db.close()
+            ctx.deleteDatabase(dbName)
+        }
     }
 }

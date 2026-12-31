@@ -1,0 +1,5 @@
+Per-Chat Themes, Horizontal Carousel & Inbox Fix:
+- Set unique themes, wallpapers, or custom photos per chat or contact via the new Palette icon on the thread top bar (with one-tap reset to global theme).
+- Per-chat themes persist locally (SQLite v5) and in encrypted .velabak backups.
+- Redesigned Themes & Skins into a horizontal swipeable carousel with live preview and an explicit "Apply Theme" button.
+- Themes now show on the Inbox list by default with frosted translucent rows.

@@ -200,6 +200,9 @@ object VelaBackupCrypto {
                     putNullable("defaultSimSubscriptionId", c.defaultSimSubscriptionId)
                     putNullable("preferredTransport", c.preferredTransport?.name)
                     putNullable("redactionOverride", c.redactionOverride?.name)
+                    putNullable("skinId", c.skinId)
+                    putNullable("wallpaperScrimAlpha", c.wallpaperScrimAlpha?.toDouble())
+                    putNullable("customWallpaperPath", c.customWallpaperPath)
                 }
             )
         }
@@ -376,7 +379,10 @@ object VelaBackupCrypto {
                     preferredTransport = obj.optStringOrNull("preferredTransport")
                         ?.let { VelaLocalDatabase.enumOrNull<MessageTransport>(it) },
                     redactionOverride = obj.optStringOrNull("redactionOverride")
-                        ?.let { VelaLocalDatabase.enumOrNull<LockScreenRedaction>(it) }
+                        ?.let { VelaLocalDatabase.enumOrNull<LockScreenRedaction>(it) },
+                    skinId = obj.optStringOrNull("skinId"),
+                    wallpaperScrimAlpha = obj.optFloatOrNull("wallpaperScrimAlpha"),
+                    customWallpaperPath = obj.optStringOrNull("customWallpaperPath")
                 )
             }
         }

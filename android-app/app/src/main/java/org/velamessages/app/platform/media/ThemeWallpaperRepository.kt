@@ -133,15 +133,25 @@ object ThemeWallpaperRepository {
     suspend fun importCustomWallpaper(
         context: Context,
         sourceUri: Uri
+    ): Result<File> = importCustomWallpaperForKey(
+        context = context,
+        sourceUri = sourceUri,
+        storageKey = VelaSkinCatalog.CUSTOM_PHOTO_SKIN_ID
+    )
+
+    suspend fun importCustomWallpaperForKey(
+        context: Context,
+        sourceUri: Uri,
+        storageKey: String
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val bytes = context.contentResolver.openInputStream(sourceUri)?.use { input ->
                 readCapped(input, MAX_DOWNLOAD_BYTES)
             } ?: throw IOException("Unable to read selected image.")
-            val destFile = cachedFileForSkin(context, VelaSkinCatalog.CUSTOM_PHOTO_SKIN_ID)
+            val destFile = cachedFileForSkin(context, storageKey)
             writeCompactWebpAtomic(bytes, destFile)
             memoryCache.remove("custom|${destFile.absolutePath}")
-            memoryCache.remove("skin|${VelaSkinCatalog.CUSTOM_PHOTO_SKIN_ID}")
+            memoryCache.remove("skin|$storageKey")
             bumpRevision()
             destFile
         }

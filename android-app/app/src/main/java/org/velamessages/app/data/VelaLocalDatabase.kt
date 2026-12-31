@@ -148,7 +148,10 @@ class VelaLocalDatabase(
                 is_vip INTEGER NOT NULL DEFAULT 0,
                 default_sim_subscription_id INTEGER,
                 preferred_transport TEXT,
-                redaction_override TEXT
+                redaction_override TEXT,
+                skin_id TEXT,
+                wallpaper_scrim_alpha REAL,
+                custom_wallpaper_path TEXT
             )
             """.trimIndent()
         )
@@ -311,6 +314,11 @@ class VelaLocalDatabase(
             if (oldVersion < 4) {
                 runCatching { db.execSQL("ALTER TABLE $TABLE_CONVERSATIONS ADD COLUMN note TEXT") }
                 runCatching { db.execSQL("ALTER TABLE $TABLE_MESSAGES ADD COLUMN note TEXT") }
+            }
+            if (oldVersion < 5) {
+                runCatching { db.execSQL("ALTER TABLE $TABLE_CUSTOMIZATIONS ADD COLUMN skin_id TEXT") }
+                runCatching { db.execSQL("ALTER TABLE $TABLE_CUSTOMIZATIONS ADD COLUMN wallpaper_scrim_alpha REAL") }
+                runCatching { db.execSQL("ALTER TABLE $TABLE_CUSTOMIZATIONS ADD COLUMN custom_wallpaper_path TEXT") }
             }
         }
     }
@@ -1009,6 +1017,9 @@ class VelaLocalDatabase(
             val iDefaultSim = c.getColumnIndexOrThrow("default_sim_subscription_id")
             val iTransport = c.getColumnIndexOrThrow("preferred_transport")
             val iRedaction = c.getColumnIndexOrThrow("redaction_override")
+            val iSkinId = c.getColumnIndex("skin_id")
+            val iScrimAlpha = c.getColumnIndex("wallpaper_scrim_alpha")
+            val iCustomPath = c.getColumnIndex("custom_wallpaper_path")
 
             while (c.moveToNext()) {
                 val convId = c.getString(iConvId)
@@ -1021,7 +1032,10 @@ class VelaLocalDatabase(
                     isVip = c.getInt(iVip) != 0,
                     defaultSimSubscriptionId = c.getIntOrNull(iDefaultSim),
                     preferredTransport = c.getStringOrNull(iTransport)?.let { enumOrNull<MessageTransport>(it) },
-                    redactionOverride = c.getStringOrNull(iRedaction)?.let { enumOrNull<LockScreenRedaction>(it) }
+                    redactionOverride = c.getStringOrNull(iRedaction)?.let { enumOrNull<LockScreenRedaction>(it) },
+                    skinId = if (iSkinId >= 0) c.getStringOrNull(iSkinId) else null,
+                    wallpaperScrimAlpha = if (iScrimAlpha >= 0) c.getFloatOrNull(iScrimAlpha) else null,
+                    customWallpaperPath = if (iCustomPath >= 0) c.getStringOrNull(iCustomPath) else null
                 )
             }
         }
@@ -1205,7 +1219,7 @@ class VelaLocalDatabase(
     private fun customizationToContentValues(
         conversationId: String,
         c: ThreadCustomization
-    ): ContentValues = ContentValues(9).apply {
+    ): ContentValues = ContentValues(12).apply {
         put("conversation_id", conversationId)
         putNullableLong("bubble_outgoing_argb", c.bubbleOutgoingArgb)
         putNullableLong("bubble_incoming_argb", c.bubbleIncomingArgb)
@@ -1215,6 +1229,9 @@ class VelaLocalDatabase(
         putNullableInt("default_sim_subscription_id", c.defaultSimSubscriptionId)
         putNullableString("preferred_transport", c.preferredTransport?.name)
         putNullableString("redaction_override", c.redactionOverride?.name)
+        putNullableString("skin_id", c.skinId)
+        putNullableFloat("wallpaper_scrim_alpha", c.wallpaperScrimAlpha)
+        putNullableString("custom_wallpaper_path", c.customWallpaperPath)
     }
 
     private fun spamRuleToContentValues(rule: SpamRule): ContentValues = ContentValues(10).apply {
@@ -1256,7 +1273,7 @@ class VelaLocalDatabase(
 
     companion object {
         const val DATABASE_NAME = "vela_messages.db"
-        const val DATABASE_VERSION = 4
+        const val DATABASE_VERSION = 5
 
         private const val TABLE_CONVERSATIONS = "conversations"
         private const val TABLE_MESSAGES = "messages"
@@ -1419,6 +1436,7 @@ class VelaLocalDatabase(
 private fun Cursor.getStringOrNull(index: Int): String? = if (isNull(index)) null else getString(index)
 private fun Cursor.getLongOrNull(index: Int): Long? = if (isNull(index)) null else getLong(index)
 private fun Cursor.getIntOrNull(index: Int): Int? = if (isNull(index)) null else getInt(index)
+private fun Cursor.getFloatOrNull(index: Int): Float? = if (isNull(index)) null else getFloat(index)
 
 private fun SQLiteStatement.bindNullableString(index: Int, value: String?) {
     if (value != null) bindString(index, value) else bindNull(index)
@@ -1444,6 +1462,10 @@ private fun ContentValues.putNullableInt(key: String, value: Int?) {
     if (value != null) put(key, value) else putNull(key)
 }
 
+private fun ContentValues.putNullableFloat(key: String, value: Float?) {
+    if (value != null) put(key, value) else putNull(key)
+}
+
 internal fun JSONObject.putNullable(key: String, value: Any?) {
     if (value != null) put(key, value) else put(key, JSONObject.NULL)
 }
@@ -1456,3 +1478,6 @@ internal fun JSONObject.optLongOrNull(key: String): Long? =
 
 internal fun JSONObject.optIntOrNull(key: String): Int? =
     if (has(key) && !isNull(key)) getInt(key) else null
+
+internal fun JSONObject.optFloatOrNull(key: String): Float? =
+    if (has(key) && !isNull(key)) getDouble(key).toFloat() else null

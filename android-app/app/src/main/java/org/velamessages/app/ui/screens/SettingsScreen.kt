@@ -27,8 +27,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -747,10 +749,13 @@ private fun ThemesAndSkinsTabContent(
     }
 
     var selectedCategory by remember { mutableStateOf(SkinPackCategory.ALL) }
+    var selectedPreviewSkinId by remember(settings.activeSkinId) { mutableStateOf(settings.activeSkinId) }
     var downloadingSkinId by remember { mutableStateOf<String?>(null) }
+    var prefetchingSkinId by remember { mutableStateOf<String?>(null) }
+    val carouselState = rememberLazyListState()
 
-    val activeSkin = remember(settings.activeSkinId) {
-        VelaSkinCatalog.resolveSkinById(settings.activeSkinId)
+    val previewSkin = remember(selectedPreviewSkinId) {
+        VelaSkinCatalog.resolveSkinById(selectedPreviewSkinId)
     }
     val visibleSkins = remember(selectedCategory) {
         VelaSkinCatalog.skinsForCategory(selectedCategory)
@@ -758,6 +763,12 @@ private fun ThemesAndSkinsTabContent(
     val cachedStats = remember(cacheRevision, context) {
         ThemeWallpaperRepository.getCachedStats(context)
     }
+    val isPreviewCached = remember(previewSkin.id, cacheRevision, context) {
+        previewSkin.isBuiltIn ||
+            (previewSkin.id == VelaSkinCatalog.CUSTOM_PHOTO_SKIN_ID && settings.customWallpaperPath.isNotBlank()) ||
+            ThemeWallpaperRepository.isSkinDownloaded(context, previewSkin.id)
+    }
+    val isPreviewActive = settings.activeSkinId == previewSkin.id
 
     val customPhotoLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
@@ -768,6 +779,7 @@ private fun ThemesAndSkinsTabContent(
             val result = ThemeWallpaperRepository.importCustomWallpaper(context, uri)
             downloadingSkinId = null
             result.onSuccess { file ->
+                selectedPreviewSkinId = VelaSkinCatalog.CUSTOM_PHOTO_SKIN_ID
                 repository.updateSettings {
                     it.copy(
                         activeSkinId = VelaSkinCatalog.CUSTOM_PHOTO_SKIN_ID,
@@ -786,6 +798,17 @@ private fun ThemesAndSkinsTabContent(
         }
     }
 
+    val selectSkinForPreview: (ChatSkinPack) -> Unit = { skin ->
+        selectedPreviewSkinId = skin.id
+        if (skin.isDownloadable && !ThemeWallpaperRepository.isSkinDownloaded(context, skin.id) && prefetchingSkinId != skin.id) {
+            scope.launch {
+                prefetchingSkinId = skin.id
+                ThemeWallpaperRepository.downloadAndCacheSkin(context, skin)
+                if (prefetchingSkinId == skin.id) prefetchingSkinId = null
+            }
+        }
+    }
+
     val applySkin: (ChatSkinPack) -> Unit = { skin ->
         if (!skin.isDownloadable || ThemeWallpaperRepository.isSkinDownloaded(context, skin.id)) {
             repository.updateSettings {
@@ -794,6 +817,7 @@ private fun ThemesAndSkinsTabContent(
                     wallpaperScrimAlpha = skin.defaultScrimAlpha
                 )
             }
+            Toast.makeText(context, "Applied ${skin.name}", Toast.LENGTH_SHORT).show()
         } else {
             scope.launch {
                 downloadingSkinId = skin.id
@@ -808,7 +832,6 @@ private fun ThemesAndSkinsTabContent(
                     }
                     Toast.makeText(context, "Applied ${skin.name}", Toast.LENGTH_SHORT).show()
                 }.onFailure { err ->
-                    // Still apply harmonious bubble palette & fallback gradient gracefully offline
                     repository.updateSettings {
                         it.copy(
                             activeSkinId = skin.id,
@@ -817,7 +840,7 @@ private fun ThemesAndSkinsTabContent(
                     }
                     Toast.makeText(
                         context,
-                        "Using gradient fallback (${err.localizedMessage ?: "offline"})",
+                        "Applied with gradient fallback (${err.localizedMessage ?: "offline"})",
                         Toast.LENGTH_LONG
                     ).show()
                 }
@@ -826,7 +849,7 @@ private fun ThemesAndSkinsTabContent(
     }
 
     val (previewOutColor, previewInColor) = resolveSkinBubbleColors(
-        skin = activeSkin,
+        skin = previewSkin,
         isDark = isDark,
         customization = ThreadCustomization(conversationId = "preview"),
         defaultSurfaceVariant = MaterialTheme.colorScheme.surfaceVariant
@@ -850,13 +873,13 @@ private fun ThemesAndSkinsTabContent(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(172.dp)
+                        .height(164.dp)
                         .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
                         .background(MaterialTheme.colorScheme.background)
                 ) {
-                    if (activeSkin.id != VelaSkinCatalog.DEFAULT_SKIN_ID) {
+                    if (previewSkin.id != VelaSkinCatalog.DEFAULT_SKIN_ID) {
                         ChatSkinBackdrop(
-                            skin = activeSkin,
+                            skin = previewSkin,
                             scrimAlpha = settings.wallpaperScrimAlpha,
                             isDark = isDark,
                             customWallpaperPath = settings.customWallpaperPath,
@@ -869,7 +892,31 @@ private fun ThemesAndSkinsTabContent(
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                color = if (isPreviewActive) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)
+                                },
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text(
+                                    text = if (isPreviewActive) "Active" else "Previewing",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isPreviewActive) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                )
+                            }
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.86f),
                                 shape = RoundedCornerShape(999.dp)
@@ -881,6 +928,7 @@ private fun ThemesAndSkinsTabContent(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                                 )
                             }
+                            Spacer(Modifier.width(48.dp))
                         }
 
                         Surface(
@@ -922,14 +970,14 @@ private fun ThemesAndSkinsTabContent(
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                         Text(
-                            text = activeSkin.name,
+                            text = previewSkin.name,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = activeSkin.subtitle,
+                            text = previewSkin.subtitle,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -941,7 +989,7 @@ private fun ThemesAndSkinsTabContent(
                         shape = RoundedCornerShape(999.dp)
                     ) {
                         Text(
-                            text = activeSkin.licenseLabel,
+                            text = previewSkin.licenseLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                             maxLines = 1,
@@ -953,7 +1001,251 @@ private fun ThemesAndSkinsTabContent(
             }
         }
 
-        // 2. Readability & Customization Controls
+        // 2. Category Filter Chips
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            items(SkinPackCategory.entries) { cat ->
+                FilterChip(
+                    selected = selectedCategory == cat,
+                    onClick = { selectedCategory = cat },
+                    label = { Text(cat.label, maxLines = 1, softWrap = false) },
+                    modifier = Modifier.testTag("themes_filter_${cat.name.lowercase()}")
+                )
+            }
+        }
+
+        // 3. Horizontal Swipeable Artwork Carousel
+        LazyRow(
+            state = carouselState,
+            flingBehavior = rememberSnapFlingBehavior(lazyListState = carouselState),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("themes_skin_carousel")
+        ) {
+            items(items = visibleSkins, key = { it.id }) { skin ->
+                val isPreviewed = selectedPreviewSkinId == skin.id
+                val isActive = settings.activeSkinId == skin.id
+                val isDownloading = downloadingSkinId == skin.id || prefetchingSkinId == skin.id
+                val isCached = remember(skin.id, cacheRevision, context) {
+                    skin.isDownloadable && ThemeWallpaperRepository.isSkinDownloaded(context, skin.id)
+                }
+                val thumbBitmap by produceState<ImageBitmap?>(
+                    initialValue = null,
+                    key1 = skin.id,
+                    key2 = isCached,
+                    key3 = cacheRevision
+                ) {
+                    value = if (isCached) {
+                        withContext(Dispatchers.IO) {
+                            ThemeWallpaperRepository.loadCachedBitmapSync(context, skin.id)
+                        }
+                    } else null
+                }
+
+                Surface(
+                    onClick = { selectSkinForPreview(skin) },
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(
+                        width = if (isPreviewed) 2.5.dp else if (isActive) 1.5.dp else 1.dp,
+                        color = when {
+                            isPreviewed -> MaterialTheme.colorScheme.primary
+                            isActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                            else -> MaterialTheme.colorScheme.outlineVariant
+                        }
+                    ),
+                    tonalElevation = if (isPreviewed) 4.dp else 1.dp,
+                    modifier = Modifier
+                        .size(width = 148.dp, height = 192.dp)
+                        .testTag("skin_card_${skin.id}")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.linearGradient(skin.previewGradientColors.map { Color(it) })
+                            )
+                    ) {
+                        thumbBitmap?.let { bmp ->
+                            Image(
+                                bitmap = bmp,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        // Subtle bottom scrim so overlaid artwork metadata always stays readable
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            Color.Black.copy(alpha = 0.18f),
+                                            Color.Black.copy(alpha = 0.80f)
+                                        )
+                                    )
+                                )
+                        )
+
+                        // Top-right status badge
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp)
+                        ) {
+                            when {
+                                isDownloading -> Surface(
+                                    color = Color.Black.copy(alpha = 0.60f),
+                                    shape = CircleShape
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier
+                                            .padding(5.dp)
+                                            .size(14.dp)
+                                    )
+                                }
+                                isActive -> Surface(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    shape = CircleShape
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = "Active theme",
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier
+                                            .padding(4.dp)
+                                            .size(14.dp)
+                                    )
+                                }
+                                skin.isDownloadable && !isCached -> Surface(
+                                    color = Color.Black.copy(alpha = 0.58f),
+                                    shape = CircleShape
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CloudDownload,
+                                        contentDescription = "Downloads on demand",
+                                        tint = Color.White,
+                                        modifier = Modifier
+                                            .padding(4.dp)
+                                            .size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Bottom metadata + bubble swatch dots
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(11.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(if (isDark) skin.incomingBubbleDarkArgb else skin.incomingBubbleLightArgb))
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(11.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(if (isDark) skin.outgoingBubbleDarkArgb else skin.outgoingBubbleLightArgb))
+                                )
+                            }
+                            Text(
+                                text = skin.name,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = skin.subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.82f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Surface(
+                                color = Color.White.copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text(
+                                    text = if (isActive) "Active" else if (isCached) "Cached" else skin.licenseLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Explicit Full-Width Primary Apply Theme Button
+        val isApplying = downloadingSkinId == previewSkin.id
+        Button(
+            onClick = { applySkin(previewSkin) },
+            enabled = !isApplying,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("themes_apply_button")
+        ) {
+            if (isApplying) {
+                CircularProgressIndicator(
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Downloading & Applying…",
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else if (isPreviewActive && isPreviewCached) {
+                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Applied · ${previewSkin.name}",
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else {
+                Text(
+                    text = "Apply \"${previewSkin.name}\"",
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // 5. Readability & Customization Controls
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(14.dp),
@@ -973,8 +1265,8 @@ private fun ThemesAndSkinsTabContent(
                     modifier = Modifier.testTag("themes_scrim_slider")
                 )
                 ToggleRow(
-                    label = "Apply subtly to Inbox list",
-                    subtitle = "Adds an extra frosted wash so sender names and previews stay crisp",
+                    label = "Show on Inbox list",
+                    subtitle = "Displays the theme behind your main messages list with frosted rows",
                     checked = settings.applySkinToInbox,
                     onToggle = { enabled ->
                         repository.updateSettings { it.copy(applySkinToInbox = enabled) }
@@ -995,173 +1287,7 @@ private fun ThemesAndSkinsTabContent(
             }
         }
 
-        // 3. Category Filter Chips
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            items(SkinPackCategory.entries) { cat ->
-                FilterChip(
-                    selected = selectedCategory == cat,
-                    onClick = { selectedCategory = cat },
-                    label = { Text(cat.label, maxLines = 1, softWrap = false) },
-                    modifier = Modifier.testTag("themes_filter_${cat.name.lowercase()}")
-                )
-            }
-        }
-
-        // 4. Skin Pack Gallery Cards
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            visibleSkins.forEach { skin ->
-                val isSelected = settings.activeSkinId == skin.id
-                val isDownloading = downloadingSkinId == skin.id
-                val isCached = remember(skin.id, cacheRevision, context) {
-                    skin.isDownloadable && ThemeWallpaperRepository.isSkinDownloaded(context, skin.id)
-                }
-                val thumbBitmap by produceState<ImageBitmap?>(
-                    initialValue = null,
-                    key1 = skin.id,
-                    key2 = isCached,
-                    key3 = cacheRevision
-                ) {
-                    value = if (isCached) {
-                        withContext(Dispatchers.IO) {
-                            ThemeWallpaperRepository.loadCachedBitmapSync(context, skin.id)
-                        }
-                    } else null
-                }
-
-                Surface(
-                    onClick = { if (!isDownloading) applySkin(skin) },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-                    else MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(
-                        width = if (isSelected) 2.dp else 1.dp,
-                        color = if (isSelected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.outlineVariant
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("skin_card_${skin.id}")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(width = 76.dp, height = 62.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    Brush.linearGradient(skin.previewGradientColors.map { Color(it) })
-                                ),
-                            contentAlignment = Alignment.BottomEnd
-                        ) {
-                            thumbBitmap?.let { bmp ->
-                                Image(
-                                    bitmap = bmp,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.padding(4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(10.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(if (isDark) skin.incomingBubbleDarkArgb else skin.incomingBubbleLightArgb))
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .size(10.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(if (isDark) skin.outgoingBubbleDarkArgb else skin.outgoingBubbleLightArgb))
-                                )
-                            }
-                        }
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = skin.name,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = skin.subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = skin.licenseLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = when {
-                                        isDownloading -> "· Downloading…"
-                                        isSelected -> "· Active"
-                                        skin.isBuiltIn -> "· Ready"
-                                        isCached -> "· Cached"
-                                        else -> "· Tap to apply"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-
-                        when {
-                            isDownloading -> CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp
-                            )
-                            isSelected -> Icon(
-                                imageVector = Icons.Default.Check,
-                                contentDescription = "Active skin",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            skin.isDownloadable && !isCached -> Icon(
-                                imageVector = Icons.Default.CloudDownload,
-                                contentDescription = "Download and apply",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 5. Zero-Bloat Storage Info Card
+        // 6. Zero-Bloat Storage Info Card
         Card(
             modifier = Modifier
                 .fillMaxWidth()
