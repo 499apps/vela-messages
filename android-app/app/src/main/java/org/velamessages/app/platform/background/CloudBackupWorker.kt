@@ -19,6 +19,7 @@ import org.velamessages.app.data.CloudBackupSchedule
 import org.velamessages.app.data.CloudBackupTarget
 import org.velamessages.app.data.PersistedSnapshot
 import org.velamessages.app.data.VelaBackupCrypto
+import org.velamessages.app.data.VelaBackupMediaPacker
 import org.velamessages.app.data.VelaLocalDatabase
 import org.velamessages.app.platform.security.VelaKeystoreHelper
 import java.util.concurrent.TimeUnit
@@ -36,7 +37,11 @@ class CloudBackupWorker(
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val ctx = applicationContext
         val provider = snapshotProvider
-        val snapshot = provider?.invoke(ctx) ?: VelaLocalDatabase(ctx).use { it.loadSnapshot() }
+        val snapshot = provider?.invoke(ctx)
+            ?: VelaBackupMediaPacker.packAttachmentsForBackup(
+                ctx,
+                VelaLocalDatabase(ctx).use { it.loadSnapshot() }
+            ).first
         val targets = snapshot.cloudTargets
         if (targets.isEmpty()) {
             return@withContext Result.success()

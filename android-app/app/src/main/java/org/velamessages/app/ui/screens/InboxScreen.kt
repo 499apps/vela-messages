@@ -136,6 +136,7 @@ import org.velamessages.app.data.IndexedEntity
 import org.velamessages.app.data.SearchQuery
 import org.velamessages.app.data.SimInfo
 import org.velamessages.app.data.SwipeAction
+import org.velamessages.app.data.VelaBackupMediaPacker
 import org.velamessages.app.data.VelaRepository
 import org.velamessages.app.platform.contacts.ContactPhotoCache
 import org.velamessages.app.platform.contacts.queryDeviceContacts
@@ -300,8 +301,9 @@ fun InboxScreen(
             }
             IndexBucket.IMAGES, IndexBucket.VIDEOS, IndexBucket.FILES -> {
                 if (isRealLocalUri(entity.uri)) {
+                    val shareUri = VelaBackupMediaPacker.resolveShareableUri(context, entity.uri!!)
                     val intent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(Uri.parse(entity.uri), entity.mimeType ?: "*/*")
+                        setDataAndType(shareUri, entity.mimeType ?: "*/*")
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                     runCatching { context.startActivity(intent) }

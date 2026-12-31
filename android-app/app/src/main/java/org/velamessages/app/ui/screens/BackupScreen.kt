@@ -63,7 +63,9 @@ import org.velamessages.app.data.CloudBackupSchedule
 import org.velamessages.app.data.CloudBackupTarget
 import org.velamessages.app.data.ExportFormat
 import org.velamessages.app.data.ExportResult
+import org.velamessages.app.data.PersistedSnapshot
 import org.velamessages.app.data.VelaBackupCrypto
+import org.velamessages.app.data.VelaBackupMediaPacker
 import org.velamessages.app.data.VelaRepository
 import org.velamessages.app.platform.background.CloudBackupWorker
 import org.velamessages.app.platform.security.VelaKeystoreHelper
@@ -93,7 +95,8 @@ fun BackupScreen(
         val msgNotes = messagesByConversation.values.sumOf { list -> list.count { !it.note.isNullOrBlank() } }
         val notesCount = convNotes + msgNotes
         val starredCount = messagesByConversation.values.sumOf { list -> list.count { it.isStarred } }
-        "Includes $activeConvs chats · $totalMsgs msgs · $notesCount notes · $starredCount starred · " +
+        val mediaCount = messagesByConversation.values.sumOf { list -> list.sumOf { it.attachments.size } }
+        "Includes $activeConvs chats · $totalMsgs msgs · $mediaCount media · $notesCount notes · $starredCount starred · " +
             "${pinnedSnippets.size} pinned · ${folders.size} folders · ${spamRules.size} spam rules · all settings"
     }
 
@@ -104,9 +107,13 @@ fun BackupScreen(
     var pendingTreeProvider by remember { mutableStateOf<CloudBackupProvider?>(null) }
     var isWorking by remember { mutableStateOf(false) }
     var pendingPlaintextCloudTarget by remember { mutableStateOf<CloudBackupTarget?>(null) }
+    var pendingEncryptedRestoreBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var restorePassphrasePrompt by remember { mutableStateOf("") }
+    var restorePassphraseError by remember { mutableStateOf<String?>(null) }
 
     val buildBackupBytes: (String?) -> Pair<String, ByteArray> = { explicitPass ->
-        val snapshot = repository.exportPersistedSnapshot()
+        val rawSnapshot = repository.exportPersistedSnapshot()
+        val snapshot = VelaBackupMediaPacker.packAttachmentsForBackup(context, rawSnapshot).first
         val effectivePass = explicitPass?.takeIf { it.length >= 8 }
             ?: passphrase.takeIf { it.length >= 8 }
             ?: VelaKeystoreHelper.loadBackupPassphrase(context)?.takeIf { it.length >= 8 }
@@ -117,6 +124,22 @@ fun BackupScreen(
             CloudBackupManager.buildBackupFileName(encrypted = false) to
                 VelaBackupCrypto.snapshotToJson(snapshot).toByteArray(Charsets.UTF_8)
         }
+    }
+
+    val applyRestoredSnapshot: suspend (PersistedSnapshot) -> Unit = { snap ->
+        val (materialized, mediaStats) = withContext(Dispatchers.IO) {
+            val (withFiles, stats) = VelaBackupMediaPacker.materializeRestoredAttachments(context, snap)
+            val sanitizedTargets = CloudBackupManager.sanitizeRestoredCloudTargets(context, withFiles.cloudTargets)
+            withFiles.copy(cloudTargets = sanitizedTargets) to stats
+        }
+        repository.restorePersistedSnapshot(materialized)
+        val restoredNotes = materialized.conversations.count { !it.note.isNullOrBlank() } +
+            materialized.messagesByConversation.values.sumOf { list -> list.count { !it.note.isNullOrBlank() } }
+        Toast.makeText(
+            context,
+            "Restored ${materialized.conversations.size} chats, ${mediaStats.restoredAttachmentCount} media files & $restoredNotes notes!",
+            Toast.LENGTH_LONG
+        ).show()
     }
 
     val connectTreeLauncher = rememberLauncherForActivityResult(
@@ -182,29 +205,46 @@ fun BackupScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             isWorking = true
-            val outcome = withContext(Dispatchers.IO) {
-                runCatching {
-                    val bytes = CloudBackupManager.readBytesFromDocumentUri(context, uri).getOrThrow()
-                    if (VelaBackupCrypto.isEncryptedArchive(bytes)) {
-                        require(passphrase.length >= 8) { "Enter your 8+ character passphrase first." }
-                        VelaBackupCrypto.decryptSnapshot(bytes, passphrase)
-                    } else {
-                        VelaBackupCrypto.snapshotFromJson(String(bytes, Charsets.UTF_8))
-                    }
-                }
+            val readOutcome = withContext(Dispatchers.IO) {
+                CloudBackupManager.readBytesFromDocumentUri(context, uri)
             }
-            isWorking = false
-            outcome.onSuccess { snap ->
-                repository.restorePersistedSnapshot(snap)
-                val restoredNotes = snap.conversations.count { !it.note.isNullOrBlank() } +
-                    snap.messagesByConversation.values.sumOf { list -> list.count { !it.note.isNullOrBlank() } }
-                Toast.makeText(
-                    context,
-                    "Restored ${snap.conversations.size} conversations & $restoredNotes notes!",
-                    Toast.LENGTH_LONG
-                ).show()
-            }.onFailure { err ->
+            val bytes = readOutcome.getOrElse { err ->
+                isWorking = false
                 Toast.makeText(context, "Restore failed: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+
+            if (VelaBackupCrypto.isEncryptedArchive(bytes)) {
+                if (passphrase.length < 8) {
+                    isWorking = false
+                    pendingEncryptedRestoreBytes = bytes
+                    restorePassphrasePrompt = passphrase
+                    restorePassphraseError = null
+                    return@launch
+                }
+                val decryptOutcome = withContext(Dispatchers.IO) {
+                    runCatching { VelaBackupCrypto.decryptSnapshot(bytes, passphrase) }
+                }
+                isWorking = false
+                decryptOutcome.onSuccess { snap ->
+                    pendingEncryptedRestoreBytes = null
+                    restorePassphraseError = null
+                    applyRestoredSnapshot(snap)
+                }.onFailure { err ->
+                    pendingEncryptedRestoreBytes = bytes
+                    restorePassphrasePrompt = passphrase
+                    restorePassphraseError = err.localizedMessage ?: "Wrong passphrase or corrupted archive."
+                }
+            } else {
+                val parseOutcome = withContext(Dispatchers.IO) {
+                    runCatching { VelaBackupCrypto.snapshotFromJson(String(bytes, Charsets.UTF_8)) }
+                }
+                isWorking = false
+                parseOutcome.onSuccess { snap ->
+                    applyRestoredSnapshot(snap)
+                }.onFailure { err ->
+                    Toast.makeText(context, "Restore failed: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
+                }
             }
         }
     }
@@ -321,6 +361,20 @@ fun BackupScreen(
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.testTag("backup_included_summary")
                     )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("fresh_phone_restore_info")
+                    ) {
+                        Text(
+                            text = "Fresh-phone restore (old phone gone): all you need is the .velabak file and your backup passphrase (plus your Vault passphrase if you locked any chats). Photos and attachments are embedded inside .velabak (up to 12 MB/file, 80 MB total) with collision-free SHA-256 IDs.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
                     OutlinedTextField(
                         value = passphrase,
                         onValueChange = { passphrase = it },
@@ -682,6 +736,79 @@ fun BackupScreen(
                 }
             }
         }
+    }
+
+    pendingEncryptedRestoreBytes?.let { archiveBytes ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = {
+                pendingEncryptedRestoreBytes = null
+                restorePassphraseError = null
+            },
+            title = { Text("Enter Backup Passphrase") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Enter the 8+ character passphrase used to encrypt this .velabak archive.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = restorePassphrasePrompt,
+                        onValueChange = {
+                            restorePassphrasePrompt = it
+                            restorePassphraseError = null
+                        },
+                        label = { Text("Backup passphrase") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        isError = restorePassphraseError != null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("restore_passphrase_input")
+                    )
+                    restorePassphraseError?.let { errText ->
+                        Text(
+                            text = errText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = restorePassphrasePrompt.length >= 8 && !isWorking,
+                    onClick = {
+                        val attempt = restorePassphrasePrompt
+                        scope.launch {
+                            isWorking = true
+                            val outcome = withContext(Dispatchers.IO) {
+                                runCatching { VelaBackupCrypto.decryptSnapshot(archiveBytes, attempt) }
+                            }
+                            isWorking = false
+                            outcome.onSuccess { snap ->
+                                passphrase = attempt
+                                pendingEncryptedRestoreBytes = null
+                                restorePassphraseError = null
+                                applyRestoredSnapshot(snap)
+                            }.onFailure { err ->
+                                restorePassphraseError = err.localizedMessage
+                                    ?: "Wrong passphrase or corrupted archive."
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("restore_passphrase_confirm_button")
+                ) { Text("Decrypt & Restore") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        pendingEncryptedRestoreBytes = null
+                        restorePassphraseError = null
+                    }
+                ) { Text("Cancel") }
+            },
+            modifier = Modifier.testTag("restore_passphrase_dialog")
+        )
     }
 
     pendingPlaintextCloudTarget?.let { target ->

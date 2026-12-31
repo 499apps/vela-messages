@@ -174,6 +174,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import org.velamessages.app.data.VelaBackupMediaPacker
 import org.velamessages.app.data.canonicalPhoneMatchKey
 import org.velamessages.app.platform.contacts.ContactPhotoCache
 import org.velamessages.app.platform.contacts.buildSaveToPhoneContactsIntent
@@ -511,8 +512,9 @@ fun ThreadScreen(
             }
             IndexBucket.IMAGES, IndexBucket.VIDEOS, IndexBucket.FILES -> {
                 if (isRealLocalUri(entity.uri)) {
+                    val shareUri = VelaBackupMediaPacker.resolveShareableUri(context, entity.uri!!)
                     val intent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(Uri.parse(entity.uri), entity.mimeType ?: "*/*")
+                        setDataAndType(shareUri, entity.mimeType ?: "*/*")
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                     runCatching { context.startActivity(intent) }

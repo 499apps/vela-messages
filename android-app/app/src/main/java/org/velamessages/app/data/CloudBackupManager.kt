@@ -144,11 +144,11 @@ object CloudBackupManager {
         bytes.size.toLong()
     }
 
-    /** Reads bytes from a SAF document URI with a strict safety cap (default 64 MB) to prevent OOM DoS. */
+    /** Reads bytes from a SAF document URI with a strict safety cap (default 128 MB) to prevent OOM DoS. */
     fun readBytesFromDocumentUri(
         context: Context,
         uri: Uri,
-        maxBytes: Int = 64 * 1024 * 1024
+        maxBytes: Int = 128 * 1024 * 1024
     ): Result<ByteArray> = runCatching {
         val input = context.contentResolver.openInputStream(uri)
             ?: throw IOException("Unable to open backup document for reading.")
@@ -167,6 +167,35 @@ object CloudBackupManager {
             }
         }
         output.toByteArray()
+    }
+
+    /**
+     * Returns true when this device holds a persisted read/write SAF URI grant for [treeUriString].
+     */
+    fun hasPersistedTreePermission(context: Context, treeUriString: String): Boolean {
+        val targetUri = runCatching { Uri.parse(treeUriString) }.getOrNull() ?: return false
+        return runCatching {
+            context.contentResolver.persistedUriPermissions.any { perm ->
+                perm.uri == targetUri && perm.isWritePermission
+            }
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Flags cloud backup targets restored from another device where SAF write permissions
+     * do not yet exist so users know to reconnect the folder locally.
+     */
+    fun sanitizeRestoredCloudTargets(
+        context: Context,
+        targets: List<CloudBackupTarget>
+    ): List<CloudBackupTarget> {
+        return targets.map { target ->
+            if (hasPersistedTreePermission(context, target.treeUri)) {
+                target
+            } else {
+                target.copy(lastError = "Reconnect folder on this device to resume automatic cloud backups")
+            }
+        }
     }
 
     /** Returns true if [provider]'s Android app is installed, or always true for custom/local folders. */

@@ -1536,22 +1536,40 @@ class VelaRepository(
         }
     }
 
-    fun exportPersistedSnapshot(): PersistedSnapshot = PersistedSnapshot(
-        conversations = _conversations.value,
-        messagesByConversation = _messagesByConversation.value,
-        folders = _folders.value,
-        customizations = _customizations.value,
-        spamRules = _spamRules.value,
-        whitelist = _whitelist.value,
-        scheduledMessages = _scheduledMessages.value,
-        cloudTargets = _cloudBackupTargets.value,
-        pinnedSnippets = _pinnedSnippets.value,
-        settings = _settings.value.copy(vaultUnlocked = false),
-        recentEmojis = _recentEmojis.value,
-        inboxFilter = _inboxFilter.value
-    )
+    fun exportPersistedSnapshot(): PersistedSnapshot {
+        val convs = _conversations.value
+        val convMap = convs.associateBy { it.id }
+        val vp = activeVaultPrefs()
+        return PersistedSnapshot(
+            conversations = convs.map { prepareConversationForDisk(it) },
+            messagesByConversation = _messagesByConversation.value.mapValues { (convId, msgs) ->
+                val conv = convMap[convId]
+                msgs.map { prepareMessageForDisk(conv, it) }
+            },
+            folders = _folders.value,
+            customizations = _customizations.value,
+            spamRules = _spamRules.value,
+            whitelist = _whitelist.value,
+            scheduledMessages = _scheduledMessages.value,
+            cloudTargets = _cloudBackupTargets.value,
+            pinnedSnippets = _pinnedSnippets.value,
+            settings = _settings.value.copy(vaultUnlocked = false),
+            recentEmojis = _recentEmojis.value,
+            inboxFilter = _inboxFilter.value,
+            vaultSaltB64 = vp?.getString("vault_salt_b64", null),
+            vaultVerifierB64 = vp?.getString("vault_verifier_b64", null)
+        )
+    }
 
     fun restorePersistedSnapshot(snapshot: PersistedSnapshot) {
+        vaultKeyBytes?.fill(0)
+        vaultKeyBytes = null
+        if (!snapshot.vaultSaltB64.isNullOrBlank() && !snapshot.vaultVerifierB64.isNullOrBlank()) {
+            activeVaultPrefs()?.edit()
+                ?.putString("vault_salt_b64", snapshot.vaultSaltB64)
+                ?.putString("vault_verifier_b64", snapshot.vaultVerifierB64)
+                ?.apply()
+        }
         _conversations.value = snapshot.conversations
         _messagesByConversation.value = snapshot.messagesByConversation
         if (snapshot.folders.isNotEmpty()) _folders.value = snapshot.folders

@@ -33,7 +33,7 @@ object VelaBackupCrypto {
     const val PBKDF2_ITERATIONS = 600_000
     const val LEGACY_PBKDF2_ITERATIONS = 100_000
     const val MIN_PASSPHRASE_LENGTH = 8
-    const val MAX_DECOMPRESSED_BYTES = 128 * 1024 * 1024
+    const val MAX_DECOMPRESSED_BYTES = 160 * 1024 * 1024
 
     private val MAGIC_BYTES = MAGIC_HEADER.toByteArray(Charsets.US_ASCII)
     private val LEGACY_MAGIC_BYTES = LEGACY_MAGIC_HEADER.toByteArray(Charsets.US_ASCII)
@@ -43,7 +43,7 @@ object VelaBackupCrypto {
     private const val GCM_TAG_LENGTH_BITS = 128
     private const val GCM_TAG_LENGTH_BYTES = GCM_TAG_LENGTH_BITS / 8
     private const val KEY_LENGTH_BITS = 256
-    private const val FORMAT_VERSION = 4
+    private const val FORMAT_VERSION = 5
     private const val JSON_FORMAT_TAG = "VELA_SNAPSHOT"
 
     private const val KDF_ALGORITHM = "PBKDF2WithHmacSHA256"
@@ -293,6 +293,22 @@ object VelaBackupCrypto {
                 }
             )
         }
+        if (snapshot.mediaBlobs.isNotEmpty()) {
+            val blobsObj = JSONObject()
+            for ((sha256, b64) in snapshot.mediaBlobs) {
+                blobsObj.put(sha256, b64)
+            }
+            root.put("mediaBlobs", blobsObj)
+        }
+        if (snapshot.attachmentMediaMap.isNotEmpty()) {
+            val mapObj = JSONObject()
+            for ((attId, sha256) in snapshot.attachmentMediaMap) {
+                mapObj.put(attId, sha256)
+            }
+            root.put("attachmentMediaMap", mapObj)
+        }
+        root.putNullable("vaultSaltB64", snapshot.vaultSaltB64)
+        root.putNullable("vaultVerifierB64", snapshot.vaultVerifierB64)
 
         return root.toString()
     }
@@ -471,6 +487,30 @@ object VelaBackupCrypto {
                 unreadOnly = obj.optBoolean("unreadOnly", false)
             )
         }
+        val mediaBlobs = LinkedHashMap<String, String>()
+        root.optJSONObject("mediaBlobs")?.let { obj ->
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val sha = keys.next()
+                val b64 = obj.optString(sha, "")
+                if (sha.isNotBlank() && b64.isNotEmpty()) {
+                    mediaBlobs[sha] = b64
+                }
+            }
+        }
+        val attachmentMediaMap = LinkedHashMap<String, String>()
+        root.optJSONObject("attachmentMediaMap")?.let { obj ->
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val attId = keys.next()
+                val sha = obj.optString(attId, "")
+                if (attId.isNotBlank() && sha.isNotBlank()) {
+                    attachmentMediaMap[attId] = sha
+                }
+            }
+        }
+        val vaultSaltB64 = root.optStringOrNull("vaultSaltB64")
+        val vaultVerifierB64 = root.optStringOrNull("vaultVerifierB64")
 
         return PersistedSnapshot(
             conversations = conversations,
@@ -484,7 +524,11 @@ object VelaBackupCrypto {
             pinnedSnippets = pinnedSnippets,
             settings = settings,
             recentEmojis = recentEmojis,
-            inboxFilter = inboxFilter
+            inboxFilter = inboxFilter,
+            mediaBlobs = mediaBlobs,
+            attachmentMediaMap = attachmentMediaMap,
+            vaultSaltB64 = vaultSaltB64,
+            vaultVerifierB64 = vaultVerifierB64
         )
     }
 

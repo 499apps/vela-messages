@@ -1,0 +1,4 @@
+Fresh-Phone Encrypted Backup & Collision-Free Media Restore:
+- .velabak v5 embeds photos & attachments as SHA-256 deduplicated blobs keyed by attachment ID (not filename) — two different IMG_0001.jpg files in separate chats open under the exact right messages.
+- Restoring on a brand-new phone now preserves Vault salt/verifier so locked chats unlock with your Vault passphrase, and keeps encrypted Vault content sealed in backups.
+- Added in-place passphrase prompt & fresh-phone restore checklist.

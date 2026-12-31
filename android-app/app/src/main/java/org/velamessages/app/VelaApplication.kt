@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import org.velamessages.app.data.VelaBackupMediaPacker
 import org.velamessages.app.data.VelaRepository
 import org.velamessages.app.platform.background.CloudBackupWorker
 import org.velamessages.app.platform.background.OtpAutoDeleteWorker
@@ -97,8 +98,10 @@ class VelaApplication : Application() {
             )
         }
 
-        // Wire Cloud Backup Worker hooks to live repository snapshot
-        CloudBackupWorker.snapshotProvider = { repository.exportPersistedSnapshot() }
+        // Wire Cloud Backup Worker hooks to live repository snapshot (with embedded SHA-256 media)
+        CloudBackupWorker.snapshotProvider = { ctx ->
+            VelaBackupMediaPacker.packAttachmentsForBackup(ctx, repository.exportPersistedSnapshot()).first
+        }
         CloudBackupWorker.onTargetUpdated = { _, updatedTarget ->
             repository.upsertCloudBackupTarget(updatedTarget)
         }

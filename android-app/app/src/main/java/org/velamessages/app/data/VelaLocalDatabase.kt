@@ -25,7 +25,11 @@ data class PersistedSnapshot(
     val pinnedSnippets: List<PinnedSnippet> = emptyList(),
     val settings: AppSettings? = null,
     val recentEmojis: List<String> = emptyList(),
-    val inboxFilter: InboxFilterState? = null
+    val inboxFilter: InboxFilterState? = null,
+    val mediaBlobs: Map<String, String> = emptyMap(),
+    val attachmentMediaMap: Map<String, String> = emptyMap(),
+    val vaultSaltB64: String? = null,
+    val vaultVerifierB64: String? = null
 )
 
 /**
