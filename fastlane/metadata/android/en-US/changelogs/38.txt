@@ -1,0 +1,4 @@
+New Themes & Skins Tab in Settings (Zero APK Bloat):
+- Curated gallery of 0 KB built-in procedural themes plus free public-domain NASA/ESA space imagery & iconic Fine Art paintings (Starry Night, Great Wave, Water Lilies, Earthrise, Pillars of Creation & more).
+- Artworks lazy-download over HTTPS & compress locally to compact WebP (~60-120 KB), or pick any device photo.
+- Live mini-chat preview, readability dim slider, optional Inbox wash, WCAG-verified bubbles & Clear Cache.

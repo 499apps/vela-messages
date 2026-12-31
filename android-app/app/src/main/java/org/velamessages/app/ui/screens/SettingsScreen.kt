@@ -7,8 +7,13 @@ import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
 import androidx.core.app.NotificationManagerCompat
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,36 +25,55 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -59,16 +83,28 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.velamessages.app.BuildConfig
+import org.velamessages.app.data.AppSettings
+import org.velamessages.app.data.ChatSkinPack
 import org.velamessages.app.data.FontChoice
 import org.velamessages.app.data.LockScreenRedaction
+import org.velamessages.app.data.SkinPackCategory
 import org.velamessages.app.data.SwipeAction
 import org.velamessages.app.data.ThemeMode
+import org.velamessages.app.data.ThreadCustomization
 import org.velamessages.app.data.VelaRepository
+import org.velamessages.app.data.VelaSkinCatalog
+import org.velamessages.app.platform.media.ThemeWallpaperRepository
 import org.velamessages.app.platform.notifications.VelaNotificationManager
 import org.velamessages.app.platform.telephony.TelephonySyncWorker
+import org.velamessages.app.ui.components.ChatSkinBackdrop
 import org.velamessages.app.ui.components.FEEDBACK_EMAIL_ADDRESS
 import org.velamessages.app.ui.components.FeedbackFormDialog
+import org.velamessages.app.ui.components.formatByteSize
+import org.velamessages.app.ui.components.resolveSkinBubbleColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -78,7 +114,8 @@ fun SettingsScreen(
     onOpenBackup: () -> Unit,
     onOpenTrash: () -> Unit,
     onOpenStarred: () -> Unit = {},
-    onOpenHelp: () -> Unit = {}
+    onOpenHelp: () -> Unit = {},
+    initialTab: Int = 0
 ) {
     val context = LocalContext.current
     val settings by repository.settings.collectAsState()
@@ -86,6 +123,7 @@ fun SettingsScreen(
     var vaultPass by remember { mutableStateOf("") }
     var showFeedbackDialog by remember { mutableStateOf(false) }
     var showRescanConfirmDialog by remember { mutableStateOf(false) }
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
 
     Scaffold(
         topBar = {
@@ -96,10 +134,37 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            PrimaryTabRow(selectedTabIndex = selectedTab) {
+                Tab(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    text = { Text("General", maxLines = 1, softWrap = false) },
+                    modifier = Modifier.testTag("settings_tab_general")
+                )
+                Tab(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    text = { Text("Themes & Skins", maxLines = 1, softWrap = false) },
+                    modifier = Modifier.testTag("settings_tab_themes")
+                )
+            }
+
+            if (selectedTab == 1) {
+                ThemesAndSkinsTabContent(
+                    settings = settings,
+                    repository = repository,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
             // Appearance
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -610,6 +675,8 @@ fun SettingsScreen(
             }
 
             Spacer(Modifier.height(24.dp))
+                }
+            }
         }
     }
 
@@ -660,6 +727,479 @@ fun SettingsScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun ThemesAndSkinsTabContent(
+    settings: AppSettings,
+    repository: VelaRepository,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val cacheRevision by ThemeWallpaperRepository.cacheRevision.collectAsState()
+    val systemDark = isSystemInDarkTheme()
+    val isDark = when (settings.themeMode) {
+        ThemeMode.SYSTEM -> systemDark
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
+
+    var selectedCategory by remember { mutableStateOf(SkinPackCategory.ALL) }
+    var downloadingSkinId by remember { mutableStateOf<String?>(null) }
+
+    val activeSkin = remember(settings.activeSkinId) {
+        VelaSkinCatalog.resolveSkinById(settings.activeSkinId)
+    }
+    val visibleSkins = remember(selectedCategory) {
+        VelaSkinCatalog.skinsForCategory(selectedCategory)
+    }
+    val cachedStats = remember(cacheRevision, context) {
+        ThemeWallpaperRepository.getCachedStats(context)
+    }
+
+    val customPhotoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            downloadingSkinId = VelaSkinCatalog.CUSTOM_PHOTO_SKIN_ID
+            val result = ThemeWallpaperRepository.importCustomWallpaper(context, uri)
+            downloadingSkinId = null
+            result.onSuccess { file ->
+                repository.updateSettings {
+                    it.copy(
+                        activeSkinId = VelaSkinCatalog.CUSTOM_PHOTO_SKIN_ID,
+                        customWallpaperPath = file.absolutePath,
+                        wallpaperScrimAlpha = VelaSkinCatalog.customPhotoSkin.defaultScrimAlpha
+                    )
+                }
+                Toast.makeText(context, "Custom wallpaper applied", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(
+                    context,
+                    "Could not load image: ${err.localizedMessage ?: "Unsupported file"}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    val applySkin: (ChatSkinPack) -> Unit = { skin ->
+        if (!skin.isDownloadable || ThemeWallpaperRepository.isSkinDownloaded(context, skin.id)) {
+            repository.updateSettings {
+                it.copy(
+                    activeSkinId = skin.id,
+                    wallpaperScrimAlpha = skin.defaultScrimAlpha
+                )
+            }
+        } else {
+            scope.launch {
+                downloadingSkinId = skin.id
+                val result = ThemeWallpaperRepository.downloadAndCacheSkin(context, skin)
+                downloadingSkinId = null
+                result.onSuccess {
+                    repository.updateSettings {
+                        it.copy(
+                            activeSkinId = skin.id,
+                            wallpaperScrimAlpha = skin.defaultScrimAlpha
+                        )
+                    }
+                    Toast.makeText(context, "Applied ${skin.name}", Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    // Still apply harmonious bubble palette & fallback gradient gracefully offline
+                    repository.updateSettings {
+                        it.copy(
+                            activeSkinId = skin.id,
+                            wallpaperScrimAlpha = skin.defaultScrimAlpha
+                        )
+                    }
+                    Toast.makeText(
+                        context,
+                        "Using gradient fallback (${err.localizedMessage ?: "offline"})",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
+    val (previewOutColor, previewInColor) = resolveSkinBubbleColors(
+        skin = activeSkin,
+        isDark = isDark,
+        customization = ThreadCustomization(conversationId = "preview"),
+        defaultSurfaceVariant = MaterialTheme.colorScheme.surfaceVariant
+    )
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // 1. Live Interactive Mini-Chat Preview
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("themes_live_preview_card"),
+            shape = RoundedCornerShape(18.dp)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(172.dp)
+                        .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                        .background(MaterialTheme.colorScheme.background)
+                ) {
+                    if (activeSkin.id != VelaSkinCatalog.DEFAULT_SKIN_ID) {
+                        ChatSkinBackdrop(
+                            skin = activeSkin,
+                            scrimAlpha = settings.wallpaperScrimAlpha,
+                            isDark = isDark,
+                            customWallpaperPath = settings.customWallpaperPath,
+                            modifier = Modifier.matchParentSize()
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.86f),
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text(
+                                    text = "Today",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+
+                        Surface(
+                            color = previewInColor,
+                            shape = RoundedCornerShape(16.dp, 16.dp, 16.dp, 4.dp),
+                            modifier = Modifier.widthIn(max = 230.dp)
+                        ) {
+                            Text(
+                                text = "Look at that sky tonight — still free for coffee?",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+
+                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                            Surface(
+                                color = previewOutColor,
+                                shape = RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp),
+                                modifier = Modifier.widthIn(max = 230.dp)
+                            ) {
+                                Text(
+                                    text = "On my way! Looks awesome.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = activeSkin.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = activeSkin.subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            text = activeSkin.licenseLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Readability & Customization Controls
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Readability & Customization", fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Wallpaper Dim / Contrast Scrim: ${(settings.wallpaperScrimAlpha * 100).toInt()}%",
+                    style = MaterialTheme.typography.labelMedium
+                )
+                Slider(
+                    value = settings.wallpaperScrimAlpha,
+                    onValueChange = { alpha ->
+                        repository.updateSettings { it.copy(wallpaperScrimAlpha = alpha.coerceIn(0.15f, 0.80f)) }
+                    },
+                    valueRange = 0.15f..0.80f,
+                    modifier = Modifier.testTag("themes_scrim_slider")
+                )
+                ToggleRow(
+                    label = "Apply subtly to Inbox list",
+                    subtitle = "Adds an extra frosted wash so sender names and previews stay crisp",
+                    checked = settings.applySkinToInbox,
+                    onToggle = { enabled ->
+                        repository.updateSettings { it.copy(applySkinToInbox = enabled) }
+                    },
+                    modifier = Modifier.testTag("themes_apply_inbox_toggle")
+                )
+                OutlinedButton(
+                    onClick = { customPhotoLauncher.launch("image/*") },
+                    enabled = downloadingSkinId == null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("themes_custom_photo_button")
+                ) {
+                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Choose Photo from Device", maxLines = 1, softWrap = false)
+                }
+            }
+        }
+
+        // 3. Category Filter Chips
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            items(SkinPackCategory.entries) { cat ->
+                FilterChip(
+                    selected = selectedCategory == cat,
+                    onClick = { selectedCategory = cat },
+                    label = { Text(cat.label, maxLines = 1, softWrap = false) },
+                    modifier = Modifier.testTag("themes_filter_${cat.name.lowercase()}")
+                )
+            }
+        }
+
+        // 4. Skin Pack Gallery Cards
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            visibleSkins.forEach { skin ->
+                val isSelected = settings.activeSkinId == skin.id
+                val isDownloading = downloadingSkinId == skin.id
+                val isCached = remember(skin.id, cacheRevision, context) {
+                    skin.isDownloadable && ThemeWallpaperRepository.isSkinDownloaded(context, skin.id)
+                }
+                val thumbBitmap by produceState<ImageBitmap?>(
+                    initialValue = null,
+                    key1 = skin.id,
+                    key2 = isCached,
+                    key3 = cacheRevision
+                ) {
+                    value = if (isCached) {
+                        withContext(Dispatchers.IO) {
+                            ThemeWallpaperRepository.loadCachedBitmapSync(context, skin.id)
+                        }
+                    } else null
+                }
+
+                Surface(
+                    onClick = { if (!isDownloading) applySkin(skin) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                    else MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(
+                        width = if (isSelected) 2.dp else 1.dp,
+                        color = if (isSelected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("skin_card_${skin.id}")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 76.dp, height = 62.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    Brush.linearGradient(skin.previewGradientColors.map { Color(it) })
+                                ),
+                            contentAlignment = Alignment.BottomEnd
+                        ) {
+                            thumbBitmap?.let { bmp ->
+                                Image(
+                                    bitmap = bmp,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.padding(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(if (isDark) skin.incomingBubbleDarkArgb else skin.incomingBubbleLightArgb))
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(if (isDark) skin.outgoingBubbleDarkArgb else skin.outgoingBubbleLightArgb))
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = skin.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = skin.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = skin.licenseLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = when {
+                                        isDownloading -> "· Downloading…"
+                                        isSelected -> "· Active"
+                                        skin.isBuiltIn -> "· Ready"
+                                        isCached -> "· Cached"
+                                        else -> "· Tap to apply"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+
+                        when {
+                            isDownloading -> CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp
+                            )
+                            isSelected -> Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "Active skin",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            skin.isDownloadable && !isCached -> Icon(
+                                imageVector = Icons.Default.CloudDownload,
+                                contentDescription = "Download and apply",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Zero-Bloat Storage Info Card
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("themes_storage_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Zero-Bloat Storage", fontWeight = FontWeight.Bold)
+                Text(
+                    text = "0 KB of wallpaper images are bundled in the app APK. Public-domain artworks download on demand over HTTPS and compress locally to compact WebP (~60–120 KB each).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Cached on device: ${cachedStats.first} wallpaper(s) · ${formatByteSize(cachedStats.second)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                OutlinedButton(
+                    enabled = cachedStats.first > 0,
+                    onClick = {
+                        val removed = ThemeWallpaperRepository.clearAllDownloadedSkins(context)
+                        Toast.makeText(context, "Cleared $removed cached wallpaper(s)", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("themes_clear_cache_button")
+                ) {
+                    Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Clear Downloaded Skins", maxLines = 1, softWrap = false)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(24.dp))
     }
 }
 

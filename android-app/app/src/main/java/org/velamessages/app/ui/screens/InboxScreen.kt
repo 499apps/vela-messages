@@ -136,8 +136,12 @@ import org.velamessages.app.data.IndexedEntity
 import org.velamessages.app.data.SearchQuery
 import org.velamessages.app.data.SimInfo
 import org.velamessages.app.data.SwipeAction
+import androidx.compose.foundation.isSystemInDarkTheme
+import org.velamessages.app.data.ThemeMode
 import org.velamessages.app.data.VelaBackupMediaPacker
 import org.velamessages.app.data.VelaRepository
+import org.velamessages.app.data.VelaSkinCatalog
+import org.velamessages.app.ui.components.ChatSkinBackdrop
 import org.velamessages.app.platform.contacts.ContactPhotoCache
 import org.velamessages.app.platform.contacts.queryDeviceContacts
 import org.velamessages.app.platform.contacts.resolveContactNamesForNumbers
@@ -670,11 +674,32 @@ fun InboxScreen(
             }
         }
     ) { padding ->
-        Column(
+        val inboxDark = when (settings.themeMode) {
+            ThemeMode.SYSTEM -> isSystemInDarkTheme()
+            ThemeMode.LIGHT -> false
+            ThemeMode.DARK -> true
+        }
+        val activeInboxSkin = remember(settings.activeSkinId) {
+            VelaSkinCatalog.resolveSkinById(settings.activeSkinId)
+        }
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
         ) {
+            if (settings.applySkinToInbox && activeInboxSkin.id != VelaSkinCatalog.DEFAULT_SKIN_ID) {
+                ChatSkinBackdrop(
+                    skin = activeInboxSkin,
+                    scrimAlpha = settings.wallpaperScrimAlpha,
+                    isDark = inboxDark,
+                    customWallpaperPath = settings.customWallpaperPath,
+                    extraFrostBoost = 0.28f,
+                    modifier = Modifier.matchParentSize()
+                )
+            }
+            Column(
+                modifier = Modifier.fillMaxSize()
+            ) {
             if (!isDefaultSms && !searchExpanded) {
                 Card(
                     modifier = Modifier
@@ -1462,6 +1487,7 @@ fun InboxScreen(
                     }
                 }
             }
+        }
         }
     }
 

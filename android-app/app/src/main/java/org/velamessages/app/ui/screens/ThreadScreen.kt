@@ -175,6 +175,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import org.velamessages.app.data.VelaBackupMediaPacker
+import org.velamessages.app.data.VelaSkinCatalog
 import org.velamessages.app.data.canonicalPhoneMatchKey
 import org.velamessages.app.platform.contacts.ContactPhotoCache
 import org.velamessages.app.platform.contacts.buildSaveToPhoneContactsIntent
@@ -185,7 +186,9 @@ import java.util.Date
 import java.util.Locale
 import androidx.fragment.app.FragmentActivity
 import org.velamessages.app.ui.components.AnimatedGifView
+import org.velamessages.app.ui.components.ChatSkinBackdrop
 import org.velamessages.app.ui.components.EmojiGifPickerSheet
+import org.velamessages.app.ui.components.resolveSkinBubbleColors
 import org.velamessages.app.ui.components.EmojiGifTab
 import org.velamessages.app.ui.components.EntityMediaCarouselRow
 import org.velamessages.app.ui.components.EntityPreviewBanner
@@ -392,6 +395,14 @@ fun ThreadScreen(
     val recentEmojis by repository.recentEmojis.collectAsState()
     val pinnedSnippets by repository.pinnedSnippets.collectAsState()
     val activeVoicePlayback by VelaVoicePlayerController.state.collectAsState()
+    val activeSkin = remember(settings.activeSkinId) { VelaSkinCatalog.resolveSkinById(settings.activeSkinId) }
+    val hasActiveSkin = activeSkin.id != VelaSkinCatalog.DEFAULT_SKIN_ID
+    val systemDark = isSystemInDarkTheme()
+    val isDarkUi = when (settings.themeMode) {
+        ThemeMode.SYSTEM -> systemDark
+        ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+    }
 
     val draftState = rememberTextFieldState(initialText = conversation?.draftText.orEmpty())
     LaunchedEffect(conversationId, draftState.text.toString()) {
@@ -1313,7 +1324,9 @@ fun ThreadScreen(
                         val rSender = if (rTarget.direction == MessageDirection.OUTGOING) "You"
                         else conversation?.title ?: rTarget.senderAddress
                         Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(
+                                alpha = if (hasActiveSkin) 0.86f else 1f
+                            ),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1699,6 +1712,15 @@ fun ThreadScreen(
                 .weight(1f)
                 .fillMaxWidth()
         ) {
+            if (hasActiveSkin) {
+                ChatSkinBackdrop(
+                    skin = activeSkin,
+                    scrimAlpha = settings.wallpaperScrimAlpha,
+                    isDark = isDarkUi,
+                    customWallpaperPath = settings.customWallpaperPath,
+                    modifier = Modifier.matchParentSize()
+                )
+            }
         if (activeThreadBucket != IndexBucket.CHATS) {
             Column(
                 modifier = Modifier
@@ -2008,12 +2030,6 @@ fun ThreadScreen(
                 }
             }
         } else {
-        val systemDark = isSystemInDarkTheme()
-        val isDarkUi = when (settings.themeMode) {
-            ThemeMode.SYSTEM -> systemDark
-            ThemeMode.DARK -> true
-            ThemeMode.LIGHT -> false
-        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -2073,12 +2089,13 @@ fun ThreadScreen(
                     next.senderAddress == msg.senderAddress &&
                     kotlin.math.abs(next.timestamps.sentAtMs - msg.timestamps.sentAtMs) < 5 * 60_000L
 
-                val bubbleColor = when {
-                    isOut && customization.bubbleOutgoingArgb != null -> Color(customization.bubbleOutgoingArgb)
-                    !isOut && customization.bubbleIncomingArgb != null -> Color(customization.bubbleIncomingArgb)
-                    isOut -> if (isDarkUi) Color(0xFF0369A1) else Color(0xFF0284C7)
-                    else -> MaterialTheme.colorScheme.surfaceVariant
-                }
+                val (outgoingBubbleColor, incomingBubbleColor) = resolveSkinBubbleColors(
+                    skin = activeSkin,
+                    isDark = isDarkUi,
+                    customization = customization,
+                    defaultSurfaceVariant = MaterialTheme.colorScheme.surfaceVariant
+                )
+                val bubbleColor = if (isOut) outgoingBubbleColor else incomingBubbleColor
                 val textColor = if (isOut) Color.White else MaterialTheme.colorScheme.onSurface
 
                 val bubbleEntities = remember(msg.id, entitiesByMessageId) {
@@ -2107,7 +2124,9 @@ fun ThreadScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(
+                                alpha = if (hasActiveSkin) 0.86f else 1f
+                            ),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Text(

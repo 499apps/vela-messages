@@ -2415,7 +2415,11 @@ class VelaRepository(
             translateReceiveLang = p.getString("translate_receive_lang", "en").orEmpty().ifBlank { "en" },
             translateSourceLang = p.getString("translate_source_lang", "en").orEmpty().ifBlank { "en" },
             translateTargetLang = p.getString("translate_target_lang", "es").orEmpty().ifBlank { "es" },
-            customLibreTranslateUrl = p.getString("custom_libre_translate_url", "").orEmpty()
+            customLibreTranslateUrl = p.getString("custom_libre_translate_url", "").orEmpty(),
+            activeSkinId = p.getString("active_skin_id", "default").orEmpty().ifBlank { "default" },
+            wallpaperScrimAlpha = p.getFloat("wallpaper_scrim_alpha", 0.48f).coerceIn(0.15f, 0.80f),
+            applySkinToInbox = p.getBoolean("apply_skin_to_inbox", false),
+            customWallpaperPath = p.getString("custom_wallpaper_path", "").orEmpty()
         )
     }
 
@@ -2458,6 +2462,10 @@ class VelaRepository(
             putString("translate_source_lang", s.translateSourceLang)
             putString("translate_target_lang", s.translateTargetLang)
             putString("custom_libre_translate_url", s.customLibreTranslateUrl)
+            putString("active_skin_id", s.activeSkinId)
+            putFloat("wallpaper_scrim_alpha", s.wallpaperScrimAlpha.coerceIn(0.15f, 0.80f))
+            putBoolean("apply_skin_to_inbox", s.applySkinToInbox)
+            putString("custom_wallpaper_path", s.customWallpaperPath)
             apply()
         }
     }

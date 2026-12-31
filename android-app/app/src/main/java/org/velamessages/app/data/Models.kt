@@ -491,7 +491,11 @@ data class AppSettings(
     val translateReceiveLang: String = "en",
     val translateSourceLang: String = "en",
     val translateTargetLang: String = "es",
-    val customLibreTranslateUrl: String = ""
+    val customLibreTranslateUrl: String = "",
+    val activeSkinId: String = "default",
+    val wallpaperScrimAlpha: Float = 0.48f,
+    val applySkinToInbox: Boolean = false,
+    val customWallpaperPath: String = ""
 )
 
 enum class CloudBackupProvider(

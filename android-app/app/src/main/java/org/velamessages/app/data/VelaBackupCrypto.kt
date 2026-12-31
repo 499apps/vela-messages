@@ -573,6 +573,10 @@ object VelaBackupCrypto {
         put("translateSourceLang", s.translateSourceLang)
         put("translateTargetLang", s.translateTargetLang)
         put("customLibreTranslateUrl", s.customLibreTranslateUrl)
+        put("activeSkinId", s.activeSkinId)
+        put("wallpaperScrimAlpha", s.wallpaperScrimAlpha.toDouble())
+        put("applySkinToInbox", s.applySkinToInbox)
+        put("customWallpaperPath", s.customWallpaperPath)
     }
 
     private fun jsonObjectToSettings(obj: JSONObject): AppSettings {
@@ -622,7 +626,13 @@ object VelaBackupCrypto {
             translateReceiveLang = obj.optString("translateReceiveLang", d.translateReceiveLang),
             translateSourceLang = obj.optString("translateSourceLang", d.translateSourceLang),
             translateTargetLang = obj.optString("translateTargetLang", d.translateTargetLang),
-            customLibreTranslateUrl = obj.optString("customLibreTranslateUrl", d.customLibreTranslateUrl)
+            customLibreTranslateUrl = obj.optString("customLibreTranslateUrl", d.customLibreTranslateUrl),
+            activeSkinId = obj.optString("activeSkinId", d.activeSkinId).ifBlank { d.activeSkinId },
+            wallpaperScrimAlpha = if (obj.has("wallpaperScrimAlpha") && !obj.isNull("wallpaperScrimAlpha")) {
+                obj.optDouble("wallpaperScrimAlpha", d.wallpaperScrimAlpha.toDouble()).toFloat().coerceIn(0.15f, 0.80f)
+            } else d.wallpaperScrimAlpha,
+            applySkinToInbox = obj.optBoolean("applySkinToInbox", d.applySkinToInbox),
+            customWallpaperPath = obj.optString("customWallpaperPath", d.customWallpaperPath)
         )
     }
 
