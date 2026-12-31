@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -38,6 +39,7 @@ import org.velamessages.app.data.VelaRepository
 import org.velamessages.app.data.VelaSkinCatalog
 import org.velamessages.app.platform.background.UndoSendController
 import org.velamessages.app.platform.media.ThemeWallpaperRepository
+import org.velamessages.app.platform.media.UrlGrabInspection
 import org.velamessages.app.ui.components.resolveSkinBubbleColors
 import org.velamessages.app.ui.screens.InboxScreen
 import org.velamessages.app.ui.screens.SettingsScreen
@@ -137,7 +139,11 @@ class ThemesAndSkinsTest {
         val lightText = 0xFFF1F5F9L
 
         val catalog = VelaSkinCatalog.allSkins + VelaSkinCatalog.customPhotoSkin
-        assertTrue(catalog.size >= 13)
+        assertTrue("Expected >= 25 skins, got ${catalog.size}", catalog.size >= 25)
+        assertTrue("Expected >= 5 online galleries", VelaSkinCatalog.onlineGalleries.size >= 5)
+        for (gallery in VelaSkinCatalog.onlineGalleries) {
+            assertTrue("Gallery ${gallery.id} must use HTTPS: ${gallery.url}", gallery.url.startsWith("https://"))
+        }
 
         for (skin in catalog) {
             val outDarkRatio = VelaSkinCatalog.contrastRatio(white, skin.outgoingBubbleDarkArgb)
@@ -497,6 +503,7 @@ class ThemesAndSkinsTest {
         assertNull("Preview tap must not commit per-chat theme yet", repo.customizationFor(convA).skinId)
 
         // Explicit Apply commits only to Chat A
+        composeRule.onNodeWithTag("chat_theme_url_grabber_button").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("chat_theme_apply_button").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals("builtin_aurora", repo.customizationFor(convA).skinId)
@@ -583,7 +590,7 @@ class ThemesAndSkinsTest {
             assertEquals(customPath, reloadedCustom.customWallpaperPath)
 
             // Round-trip through encrypted .velabak archive
-            val archive = VelaBackupCrypto.encryptSnapshot(repo.exportPersistedSnapshot(), "ChatTheme#2026")
+            val archive = VelaBackupCrypto.encryptSnapshot(reloadedCustom.let { repo.exportPersistedSnapshot() }, "ChatTheme#2026")
             val restoredSnap = VelaBackupCrypto.decryptSnapshot(archive, "ChatTheme#2026")
             val restoredCustom = restoredSnap.customizations[convId]
             assertNotNull(restoredCustom)
@@ -593,6 +600,196 @@ class ThemesAndSkinsTest {
         } finally {
             db.close()
             ctx.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun urlGrabber_directImageUrl_detectsDirectImageAndImportsCompactWebp() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        val jpegBytes = generateGradientPng(1200, 900)
+        val (server, baseUrl) = startLoopbackServer {
+            Triple(200, "image/jpeg", jpegBytes)
+        }
+        ThemeWallpaperRepository.urlResolverForTest = { it }
+        try {
+            val inspection = ThemeWallpaperRepository.inspectWallpaperUrl("$baseUrl/direct.jpg")
+            assertTrue("Expected DirectImage, got $inspection", inspection.isSuccess)
+            val direct = inspection.getOrThrow()
+            assertTrue(direct is UrlGrabInspection.DirectImage)
+
+            val imported = ThemeWallpaperRepository.importWallpaperFromUrl(
+                context = ctx,
+                imageUrl = (direct as UrlGrabInspection.DirectImage).imageUrl,
+                storageKey = "custom_photo"
+            )
+            assertTrue("Expected import success: ${imported.exceptionOrNull()}", imported.isSuccess)
+            val file = imported.getOrThrow()
+            assertTrue(file.exists() && file.name.endsWith(".webp"))
+            assertTrue("Expected compact WebP < 150 KB, got ${file.length()}", file.length() < 150_000L)
+            val bmp = BitmapFactory.decodeFile(file.absolutePath)
+            assertNotNull(bmp)
+            assertTrue(maxOf(bmp!!.width, bmp.height) <= 1080)
+            bmp.recycle()
+        } finally {
+            runCatching { server.close() }
+        }
+    }
+
+    @Test
+    fun urlGrabber_htmlPageUrl_extractsOgImageAndImgsFiltersSvgAndDownloadsSelected() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        val jpegBytes = generateGradientPng(900, 600)
+        val html = """
+            <html><head>
+              <meta property="og:image" content="/assets/hero.jpg" />
+            </head><body>
+              <img src="/icons/site.svg" alt="SVG logo" />
+              <img src="/assets/secondary.jpg" alt="Nebula Close-up" />
+            </body></html>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        val (server, baseUrl) = startLoopbackServer { path ->
+            when {
+                path.endsWith(".jpg") -> Triple(200, "image/jpeg", jpegBytes)
+                else -> Triple(200, "text/html; charset=utf-8", html)
+            }
+        }
+        ThemeWallpaperRepository.urlResolverForTest = { it }
+        try {
+            val res = ThemeWallpaperRepository.inspectWallpaperUrl("$baseUrl/gallery/iotd")
+            assertTrue("Expected success: ${res.exceptionOrNull()}", res.isSuccess)
+            val page = res.getOrThrow() as UrlGrabInspection.PageImages
+            assertTrue(page.candidates.isNotEmpty())
+            assertTrue("Expected og:image first", page.candidates.first().imageUrl.endsWith("/assets/hero.jpg"))
+            assertTrue("Expected SVG filtered out", page.candidates.none { it.imageUrl.endsWith(".svg") })
+            assertTrue(page.candidates.any { it.imageUrl.endsWith("/assets/secondary.jpg") })
+
+            val imported = ThemeWallpaperRepository.importWallpaperFromUrl(
+                context = ctx,
+                imageUrl = page.candidates.first().imageUrl,
+                storageKey = "custom_chat_test_html"
+            )
+            assertTrue(imported.isSuccess)
+            assertTrue(imported.getOrThrow().exists())
+        } finally {
+            runCatching { server.close() }
+        }
+    }
+
+    @Test
+    fun urlGrabber_nasaSearchApi_parsesLiveJsonSchemaAndUpgradesThumbToMedium() = runBlocking {
+        val json = """
+            {
+              "collection": {
+                "items": [
+                  {
+                    "data": [{ "title": "Ring Nebula in Infrared" }],
+                    "links": [{ "rel": "preview", "href": "https://images-assets.nasa.gov/image/PIA99999/PIA99999~thumb.jpg" }]
+                  }
+                ]
+              }
+            }
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val (server, baseUrl) = startLoopbackServer {
+            Triple(200, "application/json", json)
+        }
+        ThemeWallpaperRepository.urlResolverForTest = { it }
+        ThemeWallpaperRepository.nasaSearchBaseUrlForTest = "$baseUrl/search"
+        try {
+            val res = ThemeWallpaperRepository.searchNasaImages("ring nebula", limit = 6)
+            assertTrue("Expected success: ${res.exceptionOrNull()}", res.isSuccess)
+            val list = res.getOrThrow()
+            assertEquals(1, list.size)
+            assertEquals("Ring Nebula in Infrared", list.first().title)
+            assertTrue(list.first().imageUrl.endsWith("~medium.jpg"))
+        } finally {
+            runCatching { server.close() }
+        }
+    }
+
+    @Test
+    fun urlGrabber_productionMode_rejectsNonHttpsAndLoopbackSsrf() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        ThemeWallpaperRepository.resetForTest()
+        val blockedUrls = listOf(
+            "http://example.com/a.jpg",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https://127.0.0.1/secret.jpg",
+            "https://localhost/secret.jpg"
+        )
+        for (url in blockedUrls) {
+            assertTrue("Expected inspect blocked for $url", ThemeWallpaperRepository.inspectWallpaperUrl(url).isFailure)
+            assertTrue(
+                "Expected import blocked for $url",
+                ThemeWallpaperRepository.importWallpaperFromUrl(ctx, url, "custom_photo").isFailure
+            )
+        }
+    }
+
+    @Test
+    fun settingsAndChatThemePicker_urlGrabberDialog_grabsPageImageAndAppliesToTheme() {
+        val jpegBytes = generateGradientPng(800, 600)
+        val html = """
+            <html><head>
+              <meta property="og:image" content="/artwork/cosmic.jpg" />
+            </head><body></body></html>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val (server, baseUrl) = startLoopbackServer { path ->
+            if (path.endsWith(".jpg")) Triple(200, "image/jpeg", jpegBytes)
+            else Triple(200, "text/html; charset=utf-8", html)
+        }
+        ThemeWallpaperRepository.urlResolverForTest = { it }
+        try {
+            val repo = VelaRepository(seedSampleData = false)
+            val convId = repo.onIncomingSms(
+                senderAddress = "+14155550199",
+                body = "Space link!",
+                sentAtMs = 1_000L,
+                receivedAtMs = 1_000L,
+                simSubscriptionId = 1,
+                simSlot = 0,
+                displayName = "Nova"
+            )!!.first.conversationId
+
+            composeRule.setContent {
+                VelaTheme(settings = repo.settings.value) {
+                    SettingsScreen(
+                        repository = repo,
+                        onOpenRcs = {},
+                        onOpenBackup = {},
+                        onOpenTrash = {}
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("settings_tab_themes").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("themes_online_import_card").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("themes_open_url_grabber_button").performScrollTo().performClick()
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("wallpaper_url_grabber_dialog").assertIsDisplayed()
+            composeRule.onNodeWithTag("url_grabber_input").performTextInput("$baseUrl/iotd")
+            composeRule.onNodeWithTag("url_grabber_fetch_button").performClick()
+
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                runCatching {
+                    composeRule.onNodeWithTag("url_grabber_apply_0").fetchSemanticsNode()
+                    true
+                }.getOrDefault(false)
+            }
+            composeRule.onNodeWithTag("url_grabber_apply_0").performClick()
+
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                repo.settings.value.activeSkinId == VelaSkinCatalog.CUSTOM_PHOTO_SKIN_ID &&
+                    repo.settings.value.customWallpaperPath.endsWith(".webp")
+            }
+            assertEquals(VelaSkinCatalog.CUSTOM_PHOTO_SKIN_ID, repo.settings.value.activeSkinId)
+            assertTrue(File(repo.settings.value.customWallpaperPath).exists())
+        } finally {
+            runCatching { server.close() }
         }
     }
 }

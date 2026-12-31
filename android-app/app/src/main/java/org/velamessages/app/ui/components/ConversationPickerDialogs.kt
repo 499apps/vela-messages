@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
@@ -31,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -480,7 +482,10 @@ fun ForwardOrSharePickerDialog(
     title: String,
     conversations: List<Conversation>,
     onSelectConversation: (Conversation) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    actionBannerLabel: String? = null,
+    actionBannerTag: String? = null,
+    onActionBannerClick: (() -> Unit)? = null
 ) {
     var query by remember { mutableStateOf("") }
     val trimmedQuery = query.trim()
@@ -539,6 +544,32 @@ fun ForwardOrSharePickerDialog(
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
+
+                if (!actionBannerLabel.isNullOrBlank() && onActionBannerClick != null) {
+                    OutlinedButton(
+                        onClick = onActionBannerClick,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (!actionBannerTag.isNullOrBlank()) Modifier.testTag(actionBannerTag)
+                                else Modifier
+                            )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Palette,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = actionBannerLabel,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
 
                 OutlinedTextField(
                     value = query,

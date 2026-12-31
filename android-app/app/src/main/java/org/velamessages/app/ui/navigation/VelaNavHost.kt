@@ -44,8 +44,11 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import org.velamessages.app.data.PendingSharePayload
 import org.velamessages.app.data.VelaRepository
+import org.velamessages.app.data.VelaSkinCatalog
 import org.velamessages.app.platform.background.UndoSendController
+import org.velamessages.app.platform.media.ThemeWallpaperRepository
 import org.velamessages.app.ui.components.ForwardOrSharePickerDialog
+import org.velamessages.app.ui.components.WallpaperUrlGrabberDialog
 import org.velamessages.app.ui.screens.BackupScreen
 import org.velamessages.app.ui.screens.HelpScreen
 import org.velamessages.app.ui.screens.InboxScreen
@@ -107,6 +110,7 @@ fun VelaNavHost(
     val activeVoicePlayback by VelaVoicePlayerController.state.collectAsState()
     val context = LocalContext.current
     var prefilledShareAttachments by remember { mutableStateOf<PendingSharePayload?>(null) }
+    var sharedWallpaperUrl by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(initialConversationId) {
         if (!initialConversationId.isNullOrBlank()) {
@@ -116,6 +120,9 @@ fun VelaNavHost(
     }
 
     if (pendingSharePayload != null) {
+        val sharedUrl = remember(pendingSharePayload.text) {
+            ThemeWallpaperRepository.extractFirstHttpUrl(pendingSharePayload.text)
+        }
         ForwardOrSharePickerDialog(
             title = "Share to Conversation",
             conversations = allConversations.filter { it.deletedAtMs == null },
@@ -129,7 +136,63 @@ fun VelaNavHost(
                 onConsumeSharePayload()
                 navController.navigate(Routes.thread(targetConv.id))
             },
+            actionBannerLabel = if (sharedUrl != null) "Grab Image from Link as Theme" else null,
+            actionBannerTag = "share_use_url_as_theme_button",
+            onActionBannerClick = if (sharedUrl != null) {
+                {
+                    sharedWallpaperUrl = sharedUrl
+                    onConsumeSharePayload()
+                }
+            } else null,
             onDismiss = onConsumeSharePayload
+        )
+    }
+
+    sharedWallpaperUrl?.let { incomingUrl ->
+        val activeConvs = allConversations.filter { it.deletedAtMs == null }
+        WallpaperUrlGrabberDialog(
+            initialUrl = incomingUrl,
+            targetLabel = "Shared Link Wallpaper",
+            storageKey = VelaSkinCatalog.CUSTOM_PHOTO_SKIN_ID,
+            conversations = activeConvs,
+            allowTargetSelection = true,
+            onWallpaperImported = { file, targetConvId ->
+                sharedWallpaperUrl = null
+                if (targetConvId == null) {
+                    repository.updateSettings {
+                        it.copy(
+                            activeSkinId = VelaSkinCatalog.CUSTOM_PHOTO_SKIN_ID,
+                            customWallpaperPath = file.absolutePath,
+                            wallpaperScrimAlpha = VelaSkinCatalog.customPhotoSkin.defaultScrimAlpha
+                        )
+                    }
+                    if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                        android.widget.Toast.makeText(context, "Wallpaper applied globally", android.widget.Toast.LENGTH_SHORT).show()
+                    } else {
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            android.widget.Toast.makeText(context, "Wallpaper applied globally", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                } else {
+                    val existing = repository.customizationFor(targetConvId)
+                    repository.updateThreadCustomization(
+                        existing.copy(
+                            skinId = VelaSkinCatalog.CUSTOM_PHOTO_SKIN_ID,
+                            customWallpaperPath = file.absolutePath,
+                            wallpaperScrimAlpha = VelaSkinCatalog.customPhotoSkin.defaultScrimAlpha
+                        )
+                    )
+                    if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                        android.widget.Toast.makeText(context, "Wallpaper applied to selected chat", android.widget.Toast.LENGTH_SHORT).show()
+                    } else {
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            android.widget.Toast.makeText(context, "Wallpaper applied to selected chat", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    navController.navigate(Routes.thread(targetConvId))
+                }
+            },
+            onDismiss = { sharedWallpaperUrl = null }
         )
     }
 

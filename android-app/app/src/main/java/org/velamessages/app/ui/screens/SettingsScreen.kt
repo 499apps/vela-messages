@@ -36,10 +36,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -105,6 +108,7 @@ import org.velamessages.app.platform.telephony.TelephonySyncWorker
 import org.velamessages.app.ui.components.ChatSkinBackdrop
 import org.velamessages.app.ui.components.FEEDBACK_EMAIL_ADDRESS
 import org.velamessages.app.ui.components.FeedbackFormDialog
+import org.velamessages.app.ui.components.WallpaperUrlGrabberDialog
 import org.velamessages.app.ui.components.formatByteSize
 import org.velamessages.app.ui.components.resolveSkinBubbleColors
 
@@ -752,6 +756,7 @@ private fun ThemesAndSkinsTabContent(
     var selectedPreviewSkinId by remember(settings.activeSkinId) { mutableStateOf(settings.activeSkinId) }
     var downloadingSkinId by remember { mutableStateOf<String?>(null) }
     var prefetchingSkinId by remember { mutableStateOf<String?>(null) }
+    var showUrlGrabberDialog by remember { mutableStateOf(false) }
     val carouselState = rememberLazyListState()
 
     val previewSkin = remember(selectedPreviewSkinId) {
@@ -1287,7 +1292,89 @@ private fun ThemesAndSkinsTabContent(
             }
         }
 
-        // 6. Zero-Bloat Storage Info Card
+        // 6. Browse Online & Import from URL
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("themes_online_import_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Browse Online & Import from URL", fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Want even more? Search NASA's 140,000+ free images live, paste any HTTPS image or page link, or browse museum collections online.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedButton(
+                    onClick = { showUrlGrabberDialog = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("themes_open_url_grabber_button")
+                ) {
+                    Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Import from Image / Page URL or Search NASA", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
+                VelaSkinCatalog.onlineGalleries.forEach { gallery ->
+                    Surface(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(gallery.url)))
+                            }.onFailure {
+                                Toast.makeText(context, "No browser app found", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_online_gallery_${gallery.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Public,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = gallery.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = gallery.subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = "Open ${gallery.title}",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 7. Zero-Bloat Storage Info Card
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1326,6 +1413,32 @@ private fun ThemesAndSkinsTabContent(
         }
 
         Spacer(Modifier.height(24.dp))
+    }
+
+    if (showUrlGrabberDialog) {
+        WallpaperUrlGrabberDialog(
+            targetLabel = "Global Theme (Inbox & Default Chats)",
+            storageKey = VelaSkinCatalog.CUSTOM_PHOTO_SKIN_ID,
+            onWallpaperImported = { file, _ ->
+                showUrlGrabberDialog = false
+                selectedPreviewSkinId = VelaSkinCatalog.CUSTOM_PHOTO_SKIN_ID
+                repository.updateSettings {
+                    it.copy(
+                        activeSkinId = VelaSkinCatalog.CUSTOM_PHOTO_SKIN_ID,
+                        customWallpaperPath = file.absolutePath,
+                        wallpaperScrimAlpha = VelaSkinCatalog.customPhotoSkin.defaultScrimAlpha
+                    )
+                }
+                if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                    Toast.makeText(context, "Imported wallpaper applied", Toast.LENGTH_SHORT).show()
+                } else {
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        Toast.makeText(context, "Imported wallpaper applied", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onDismiss = { showUrlGrabberDialog = false }
+        )
     }
 }
 

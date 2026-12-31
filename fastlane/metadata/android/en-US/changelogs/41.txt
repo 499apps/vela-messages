@@ -1,0 +1,4 @@
+26 Zero-Bloat Themes, Online Galleries & URL Image Grabber:
+- Expanded to 26 curated skins (10 NASA/ESA space + 12 public-domain Fine Art + 4 built-in), still 0 KB bundled raster bloat in the APK.
+- Search NASA's 140,000+ free images live or tap online links for NASA Image of the Day, Wikimedia Fine Art, Art Institute of Chicago & The Met.
+- Paste or Share any HTTPS image or web page URL to grab & apply wallpapers globally or per chat.

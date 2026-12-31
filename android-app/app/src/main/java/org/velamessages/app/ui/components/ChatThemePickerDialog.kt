@@ -32,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Restore
@@ -112,6 +113,7 @@ fun ChatThemePickerDialog(
     }
     var downloadingSkinId by remember { mutableStateOf<String?>(null) }
     var prefetchingSkinId by remember { mutableStateOf<String?>(null) }
+    var showUrlGrabberDialog by remember { mutableStateOf(false) }
     val carouselState = rememberLazyListState()
 
     val previewSkin = remember(selectedPreviewSkinId) {
@@ -619,7 +621,7 @@ fun ChatThemePickerDialog(
                     )
                 }
 
-                // 6. Choose Photo for This Chat
+                // 6. Choose Photo or Import from URL for This Chat
                 OutlinedButton(
                     onClick = { customPhotoLauncher.launch("image/*") },
                     enabled = downloadingSkinId == null,
@@ -630,6 +632,18 @@ fun ChatThemePickerDialog(
                     Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Choose Photo for This Chat", maxLines = 1, softWrap = false)
+                }
+
+                OutlinedButton(
+                    onClick = { showUrlGrabberDialog = true },
+                    enabled = downloadingSkinId == null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("chat_theme_url_grabber_button")
+                ) {
+                    Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Import from Image / Page URL", maxLines = 1, softWrap = false)
                 }
 
                 // 7. Primary Apply Button
@@ -684,5 +698,21 @@ fun ChatThemePickerDialog(
                 }
             }
         }
+    }
+
+    if (showUrlGrabberDialog) {
+        WallpaperUrlGrabberDialog(
+            targetLabel = "For $contactTitle",
+            storageKey = "custom_chat_$conversationId",
+            onWallpaperImported = { file, _ ->
+                showUrlGrabberDialog = false
+                onApplyChatTheme(
+                    VelaSkinCatalog.CUSTOM_PHOTO_SKIN_ID,
+                    VelaSkinCatalog.customPhotoSkin.defaultScrimAlpha,
+                    file.absolutePath
+                )
+            },
+            onDismiss = { showUrlGrabberDialog = false }
+        )
     }
 }
