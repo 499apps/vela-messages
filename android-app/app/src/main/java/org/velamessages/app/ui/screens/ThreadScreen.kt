@@ -190,6 +190,8 @@ import org.velamessages.app.ui.components.EmojiGifTab
 import org.velamessages.app.ui.components.EntityMediaCarouselRow
 import org.velamessages.app.ui.components.EntityPreviewBanner
 import org.velamessages.app.ui.components.EntityQuickPreviewModal
+import org.velamessages.app.platform.media.VelaVoicePlayerController
+import org.velamessages.app.ui.components.FloatingVoicePlayerBar
 import org.velamessages.app.ui.components.ForwardOrSharePickerDialog
 import org.velamessages.app.ui.components.MediaAttachSheet
 import org.velamessages.app.ui.components.MediaCarouselRow
@@ -343,6 +345,7 @@ fun ThreadScreen(
     onConsumeInitialAttachments: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onOpenStarred: () -> Unit = {},
+    showFloatingVoicePlayer: Boolean = true,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -388,6 +391,7 @@ fun ThreadScreen(
     )
     val recentEmojis by repository.recentEmojis.collectAsState()
     val pinnedSnippets by repository.pinnedSnippets.collectAsState()
+    val activeVoicePlayback by VelaVoicePlayerController.state.collectAsState()
 
     val draftState = rememberTextFieldState(initialText = conversation?.draftText.orEmpty())
     LaunchedEffect(conversationId, draftState.text.toString()) {
@@ -1146,6 +1150,18 @@ fun ThreadScreen(
                         }
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        if (showFloatingVoicePlayer) {
+                            activeVoicePlayback?.let { playback ->
+                                FloatingVoicePlayerBar(
+                                    playback = playback,
+                                    onTogglePlayPause = { VelaVoicePlayerController.toggleActivePlayPause(context) },
+                                    onSeekFraction = { frac -> VelaVoicePlayerController.seekToFraction(frac) },
+                                    onCycleSpeed = { VelaVoicePlayerController.cycleSpeed() },
+                                    onClose = { VelaVoicePlayerController.stopAndDismiss() },
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -2267,6 +2283,8 @@ fun ThreadScreen(
                             if (group.mergedAttachments.isNotEmpty()) {
                                 MediaCarouselRow(
                                     attachments = group.mergedAttachments,
+                                    senderLabel = conversation?.title,
+                                    conversationId = conversationId,
                                     onAttachmentClick = { att ->
                                         val attName = att.fileName?.takeIf { it.isNotBlank() }
                                             ?: att.localUri.substringAfterLast('/').ifBlank { "attachment" }

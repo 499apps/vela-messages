@@ -10,7 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-34D399?style=for-the-badge)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-Core%20%2B%20UniFFI%200.28-F97316?style=for-the-badge&logo=rust&logoColor=white)](rust-core/)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20%7C%20API%2036%20%7C%2016KB-38BDF8?style=for-the-badge&logo=android&logoColor=white)](android-app/)
-[![Release](https://img.shields.io/badge/Release-v1.2.22-8B5CF6?style=for-the-badge)](https://github.com/499apps/vela-messages/releases)
+[![Release](https://img.shields.io/badge/Release-v1.2.23-8B5CF6?style=for-the-badge)](https://github.com/499apps/vela-messages/releases)
 [![Zero Telemetry](https://img.shields.io/badge/Telemetry-Zero-10B981?style=for-the-badge)](docs/PRIVACY_POLICY.md)
 
 [Download APK](https://github.com/499apps/vela-messages/releases/latest) · [Website](https://499apps.com/vela/) · [Privacy Policy](docs/PRIVACY_POLICY.md) · [Architecture](docs/ARCHITECTURE.md) · [Release Channels](docs/RELEASE_CHANNELS.md)

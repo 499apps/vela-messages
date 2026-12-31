@@ -1,7 +1,16 @@
 package org.velamessages.app.ui.navigation
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import org.velamessages.app.platform.media.VelaVoicePlayerController
+import org.velamessages.app.ui.components.FloatingVoicePlayerBar
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AccountBalanceWallet
@@ -95,6 +104,8 @@ fun VelaNavHost(
     val showBottomBar = bottomTabs.any { it.route == currentRoute }
     val allConversations by repository.conversations.collectAsState()
     val messagesByConv by repository.messagesByConversation.collectAsState()
+    val activeVoicePlayback by VelaVoicePlayerController.state.collectAsState()
+    val context = LocalContext.current
     var prefilledShareAttachments by remember { mutableStateOf<PendingSharePayload?>(null) }
 
     LaunchedEffect(initialConversationId) {
@@ -164,11 +175,43 @@ fun VelaNavHost(
             }
         }
     ) { innerPadding ->
-        NavHost(
-            navController = navController,
-            startDestination = Routes.INBOX,
-            modifier = Modifier.padding(innerPadding)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
         ) {
+            activeVoicePlayback?.let { playback ->
+                FloatingVoicePlayerBar(
+                    playback = playback,
+                    onTogglePlayPause = { VelaVoicePlayerController.toggleActivePlayPause(context) },
+                    onSeekFraction = { frac -> VelaVoicePlayerController.seekToFraction(frac) },
+                    onCycleSpeed = { VelaVoicePlayerController.cycleSpeed() },
+                    onClose = { VelaVoicePlayerController.stopAndDismiss() },
+                    onOpenConversation = { targetConvId ->
+                        if (targetConvId != backStack?.arguments?.getString("conversationId")) {
+                            navController.navigate(Routes.thread(targetConvId)) {
+                                launchSingleTop = true
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .statusBarsPadding()
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+            NavHost(
+                navController = navController,
+                startDestination = Routes.INBOX,
+                modifier = Modifier
+                    .weight(1f)
+                    .then(
+                        if (activeVoicePlayback != null) {
+                            Modifier.consumeWindowInsets(WindowInsets.statusBars)
+                        } else {
+                            Modifier
+                        }
+                    )
+            ) {
             composable(Routes.INBOX) {
                 val openSettingsTab: () -> Unit = {
                     navController.navigate(Routes.SETTINGS) {
@@ -210,6 +253,7 @@ fun VelaNavHost(
                     onConsumeInitialAttachments = { prefilledShareAttachments = null },
                     onOpenSettings = openSettingsTab,
                     onOpenStarred = { navController.navigate(Routes.STARRED) },
+                    showFloatingVoicePlayer = false,
                     onBack = { navController.popBackStack() }
                 )
             }
@@ -268,6 +312,7 @@ fun VelaNavHost(
             composable(Routes.HELP) {
                 HelpScreen(onBack = { navController.popBackStack() })
             }
+        }
         }
     }
 }

@@ -93,7 +93,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import org.velamessages.app.platform.media.VelaVoicePlayerController
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -2597,14 +2599,18 @@ private fun CarouselCounterPill(index: Int, total: Int, modifier: Modifier = Mod
 fun MediaCarouselRow(
     attachments: List<Attachment>,
     onAttachmentClick: (Attachment) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    senderLabel: String? = null,
+    conversationId: String? = null
 ) {
     if (attachments.isEmpty()) return
     if (attachments.size == 1) {
         AttachmentBubblePreview(
             attachment = attachments.first(),
             onClick = { onAttachmentClick(attachments.first()) },
-            modifier = modifier
+            modifier = modifier,
+            senderLabel = senderLabel,
+            conversationId = conversationId
         )
         return
     }
@@ -2660,7 +2666,9 @@ fun MediaCarouselRow(
                         fileName = fileName,
                         uri = att.localUri,
                         durationMs = att.durationMs,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize(),
+                        senderLabel = senderLabel,
+                        conversationId = conversationId
                     )
                     else -> CarouselFileCard(
                         fileName = fileName,
@@ -2820,7 +2828,8 @@ fun EntityMediaCarouselRow(
 
 /**
  * Scrubbable voice-note / audio waveform bubble card with `1x / 1.5x / 2x` speed toggle.
- * Uses Android `MediaPlayer` for real local URIs and a deterministic local playback timer for demo URIs.
+ * Backed by the app-wide [VelaVoicePlayerController] so playback continues uninterrupted when
+ * hidden behind the keyboard, scrolled off-screen, or switching conversations.
  */
 @Composable
 fun AudioWaveformBubbleCard(
@@ -2829,11 +2838,15 @@ fun AudioWaveformBubbleCard(
     durationMs: Long?,
     modifier: Modifier = Modifier,
     accentColor: Color = Color(0xFF38BDF8),
-    contentColor: Color = Color.White
+    contentColor: Color = Color.White,
+    senderLabel: String? = null,
+    conversationId: String? = null
 ) {
     val context = LocalContext.current
-    val isReal = remember(uri) { isRealLocalUri(uri) }
     val totalMs = remember(durationMs) { (durationMs ?: 18_000L).coerceAtLeast(1_000L) }
+    val trackKey = remember(conversationId, uri, fileName) {
+        "${conversationId.orEmpty()}|${uri.orEmpty()}|$fileName"
+    }
     val barCount = 28
     val bars = remember(fileName) {
         val seed = abs(fileName.hashCode())
@@ -2843,62 +2856,19 @@ fun AudioWaveformBubbleCard(
         }
     }
 
-    var isPlaying by remember(uri) { mutableStateOf(false) }
-    var progress by remember(uri) { mutableFloatStateOf(0f) }
-    var speed by remember(uri) { mutableFloatStateOf(1f) }
-    var actualDurationMs by remember(uri, totalMs) { mutableStateOf(totalMs) }
+    val activePlayback by VelaVoicePlayerController.state.collectAsState()
+    val isCurrentTrack = activePlayback?.trackKey == trackKey
 
-    val mediaPlayer = remember(uri, isReal) {
-        if (!isReal || uri.isNullOrBlank()) null
-        else runCatching {
-            MediaPlayer().apply {
-                setDataSource(context, Uri.parse(uri))
-                prepare()
-                actualDurationMs = duration.toLong().coerceAtLeast(1_000L)
-                setOnCompletionListener {
-                    isPlaying = false
-                    progress = 0f
-                }
-            }
-        }.getOrNull()
-    }
+    var idleSpeed by remember(trackKey) { mutableFloatStateOf(1f) }
+    var idleProgress by remember(trackKey) { mutableFloatStateOf(0f) }
 
-    DisposableEffect(mediaPlayer) {
-        onDispose {
-            runCatching {
-                if (mediaPlayer?.isPlaying == true) mediaPlayer.stop()
-                mediaPlayer?.release()
-            }
-        }
-    }
-
-    LaunchedEffect(isPlaying, speed, mediaPlayer) {
-        if (mediaPlayer != null) {
-            runCatching {
-                if (isPlaying) {
-                    mediaPlayer.playbackParams = mediaPlayer.playbackParams.setSpeed(speed)
-                    mediaPlayer.start()
-                    while (isPlaying && mediaPlayer.isPlaying) {
-                        val dur = mediaPlayer.duration.coerceAtLeast(1)
-                        progress = (mediaPlayer.currentPosition.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-                        delay(80L)
-                    }
-                } else if (mediaPlayer.isPlaying) {
-                    mediaPlayer.pause()
-                }
-            }
-        } else if (isPlaying) {
-            while (isPlaying) {
-                delay(80L)
-                val next = progress + (80f * speed) / actualDurationMs.toFloat()
-                if (next >= 1f) {
-                    progress = 0f
-                    isPlaying = false
-                } else {
-                    progress = next
-                }
-            }
-        }
+    val isPlaying = isCurrentTrack && activePlayback?.isPlaying == true
+    val progress = if (isCurrentTrack) activePlayback?.progress ?: 0f else idleProgress
+    val speed = if (isCurrentTrack) activePlayback?.speed ?: 1f else idleSpeed
+    val actualDurationMs = if (isCurrentTrack) {
+        (activePlayback?.durationMs ?: totalMs).coerceAtLeast(1_000L)
+    } else {
+        totalMs
     }
 
     Box(
@@ -2917,10 +2887,22 @@ fun AudioWaveformBubbleCard(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
+                    .testTag("audio_play_pause_button")
                     .size(40.dp)
                     .clip(CircleShape)
                     .background(accentColor)
-                    .clickable(role = Role.Button) { isPlaying = !isPlaying }
+                    .clickable(role = Role.Button) {
+                        VelaVoicePlayerController.togglePlayPause(
+                            context = context,
+                            trackKey = trackKey,
+                            fileName = fileName,
+                            uri = uri,
+                            durationMs = totalMs,
+                            senderLabel = senderLabel,
+                            conversationId = conversationId,
+                            initialSpeed = idleSpeed
+                        )
+                    }
             ) {
                 Icon(
                     imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -2938,14 +2920,13 @@ fun AudioWaveformBubbleCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(26.dp)
-                        .pointerInput(actualDurationMs, mediaPlayer) {
+                        .pointerInput(trackKey, isCurrentTrack, actualDurationMs) {
                             detectTapGestures { offset ->
                                 val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                progress = frac
-                                if (mediaPlayer != null) {
-                                    runCatching {
-                                        mediaPlayer.seekTo((frac * mediaPlayer.duration).toInt())
-                                    }
+                                if (isCurrentTrack) {
+                                    VelaVoicePlayerController.seekToFraction(frac)
+                                } else {
+                                    idleProgress = frac
                                 }
                             }
                         }
@@ -2986,17 +2967,17 @@ fun AudioWaveformBubbleCard(
                             .clip(RoundedCornerShape(8.dp))
                             .background(contentColor.copy(alpha = 0.16f))
                             .clickable(role = Role.Button) {
-                                speed = when (speed) {
-                                    1f -> 1.5f
-                                    1.5f -> 2f
-                                    else -> 1f
+                                if (isCurrentTrack) {
+                                    idleSpeed = VelaVoicePlayerController.cycleSpeed(trackKey)
+                                } else {
+                                    idleSpeed = VelaVoicePlayerController.nextPlaybackSpeed(idleSpeed)
                                 }
                             }
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
-                        val speedLabel = when (speed) {
-                            1.5f -> "1.5×"
-                            2f -> "2×"
+                        val speedLabel = when {
+                            speed >= 1.75f -> "2×"
+                            speed >= 1.25f -> "1.5×"
                             else -> "1×"
                         }
                         Text(
@@ -3018,7 +2999,9 @@ fun AudioWaveformBubbleCard(
 fun AttachmentBubblePreview(
     attachment: Attachment,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    senderLabel: String? = null,
+    conversationId: String? = null
 ) {
     val fileName = attachment.fileName?.takeIf { it.isNotBlank() }
         ?: attachment.localUri.substringAfterLast('/').ifBlank { "attachment" }
@@ -3057,7 +3040,9 @@ fun AttachmentBubblePreview(
             fileName = fileName,
             uri = attachment.localUri,
             durationMs = attachment.durationMs,
-            modifier = modifier
+            modifier = modifier,
+            senderLabel = senderLabel,
+            conversationId = conversationId
         )
     } else {
         val badge = remember(fileName, attachment.mimeType) { fileExtensionBadge(fileName, attachment.mimeType) }
