@@ -16,6 +16,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import org.velamessages.app.ui.components.AvatarBadge
 import org.velamessages.app.ui.components.NoteChipBadge
 import org.velamessages.app.ui.components.NoteEditorDialog
 import org.velamessages.app.platform.notifications.VelaNotificationManager
@@ -852,182 +853,250 @@ fun ThreadScreen(
                     }
                 )
             } else {
-            TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                title = {
-                    if (inThreadSearchOpen) {
-                        OutlinedTextField(
-                            value = inThreadQuery,
-                            onValueChange = { inThreadQuery = it },
-                            placeholder = { Text("Search in thread...") },
-                            trailingIcon = {
-                                IconButton(onClick = {
-                                    inThreadSearchOpen = false
-                                    inThreadQuery = ""
-                                }) {
-                                    Icon(Icons.Default.Close, contentDescription = "Close search")
-                                }
-                            },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                val primaryPhone = remember(conversation, allMessages) {
+                    conversation?.participants?.firstOrNull()?.takeIf { it.isNotBlank() }
+                        ?: allMessages.firstOrNull {
+                            it.direction == MessageDirection.INCOMING && it.senderAddress.isNotBlank()
+                        }?.senderAddress
+                }
+                val headerTitle = remember(conversation, allMessages) {
+                    conversation?.title?.takeIf { it.isNotBlank() && it != "Unknown" }
+                        ?: allMessages.firstOrNull {
+                            it.direction == MessageDirection.INCOMING && it.senderAddress.isNotBlank()
+                        }?.senderAddress
+                        ?: conversation?.participants?.firstOrNull()?.takeIf { it.isNotBlank() }
+                        ?: "Conversation"
+                }
+                val numberLine = remember(conversation, headerTitle) {
+                    if (conversation == null) null
+                    else if (conversation.isGroup) {
+                        conversation.participants.joinToString(", ")
+                            .takeIf { it.isNotBlank() && it != headerTitle }
                     } else {
-                        val numberLine = remember(conversation) {
-                            if (conversation == null) null
-                            else if (conversation.isGroup) {
-                                conversation.participants.joinToString(", ")
-                                    .takeIf { it.isNotBlank() && it != conversation.title }
-                            } else {
-                                conversation.participants.firstOrNull()
-                                    ?.takeIf { it.isNotBlank() && !it.equals(conversation.title, ignoreCase = true) }
+                        conversation.participants.firstOrNull()
+                            ?.takeIf { it.isNotBlank() && !it.equals(headerTitle, ignoreCase = true) }
+                    }
+                }
+                val dialPhone = if (conversation != null && !conversation.isGroup) {
+                    primaryPhone.orEmpty().takeIf { p -> p.any { it.isDigit() } }
+                } else null
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 2.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        // Row 1: Dedicated full-width contact identity header (name + number never squeezed)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 4.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = onBack) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                             }
-                        }
-                        Column {
-                            Text(
-                                text = conversation?.title ?: "Conversation",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            AvatarBadge(
+                                title = headerTitle,
+                                seed = conversationId.hashCode(),
+                                size = 38.dp,
+                                phoneNumber = if (conversation?.isGroup != true) primaryPhone else null
                             )
-                            if (!numberLine.isNullOrBlank()) {
-                                Text(
-                                    text = numberLine,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { showContactSheet = true }
+                                    .padding(start = 10.dp, end = 6.dp)
                             ) {
-                                TransportBadge(
-                                    transport = customization.preferredTransport
-                                        ?: conversation?.lastTransport
-                                        ?: MessageTransport.SMS
+                                Text(
+                                    text = headerTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("thread_header_contact_title")
                                 )
-                                conversation?.contactTag?.let { tag ->
+                                if (!numberLine.isNullOrBlank()) {
                                     Text(
-                                        text = tag,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        text = numberLine,
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                }
-                                if (newestFirst) {
-                                    Text(
-                                        text = "· Newest ↑",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        softWrap = false
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("thread_header_contact_number")
                                     )
                                 }
                             }
-                        }
-                    }
-                },
-                actions = {
-                    if (conversation != null && !conversation.isGroup) {
-                        val dialPhone = conversation.participants.firstOrNull().orEmpty()
-                        if (dialPhone.any { it.isDigit() }) {
-                            IconButton(onClick = {
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$dialPhone")))
+                            if (dialPhone != null) {
+                                IconButton(onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$dialPhone")))
+                                    }
+                                }) {
+                                    Icon(Icons.Default.Call, contentDescription = "Call contact")
                                 }
-                            }) {
-                                Icon(Icons.Default.Call, contentDescription = "Call contact")
                             }
                         }
-                    }
-                    IconButton(
-                        onClick = { translateModeEnabled = !translateModeEnabled },
-                        modifier = Modifier.testTag("thread_translate_toggle_button")
-                    ) {
-                        Icon(
-                            Icons.Default.Translate,
-                            contentDescription = "Toggle translate mode",
-                            tint = if (translateModeEnabled) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    IconButton(onClick = {
-                        val next = !settings.threadNewestFirst
-                        repository.updateSettings { it.copy(threadNewestFirst = next) }
-                        Toast.makeText(
-                            context,
-                            if (next) "Sorted: Newest on top" else "Sorted: Chronological",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }) {
-                        Icon(
-                            Icons.Default.SwapVert,
-                            contentDescription = "Toggle message sort order",
-                            tint = if (newestFirst) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    IconButton(
-                        onClick = { showBlockConfirmDialog = true },
-                        modifier = Modifier.testTag("thread_top_block_button")
-                    ) {
-                        Icon(
-                            Icons.Default.Block,
-                            contentDescription = "Block & mark spam",
-                            tint = MaterialTheme.colorScheme.error
-                        )
-                    }
-                    Box {
-                        IconButton(
-                            onClick = { showThreadMoreMenu = true },
-                            modifier = Modifier.testTag("thread_top_more_button")
-                        ) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "More thread options")
-                        }
-                        DropdownMenu(
-                            expanded = showThreadMoreMenu,
-                            onDismissRequest = { showThreadMoreMenu = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Search in thread") },
-                                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                                onClick = {
-                                    showThreadMoreMenu = false
-                                    inThreadSearchOpen = !inThreadSearchOpen
-                                    if (!inThreadSearchOpen) inThreadQuery = ""
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Contact settings") },
-                                leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
-                                onClick = {
-                                    showThreadMoreMenu = false
-                                    showContactSheet = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(if (conversation?.note.isNullOrBlank()) "Add Contact Note" else "Edit Contact Note")
+
+                        // Row 2: In-thread search bar OR transport badge + compact action buttons
+                        if (inThreadSearchOpen) {
+                            OutlinedTextField(
+                                value = inThreadQuery,
+                                onValueChange = { inThreadQuery = it },
+                                placeholder = { Text("Search in thread...") },
+                                trailingIcon = {
+                                    IconButton(onClick = {
+                                        inThreadSearchOpen = false
+                                        inThreadQuery = ""
+                                    }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Close search")
+                                    }
                                 },
-                                leadingIcon = { Icon(Icons.Default.EditNote, contentDescription = null) },
-                                onClick = {
-                                    showThreadMoreMenu = false
-                                    showContactNoteDialog = true
-                                }
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
                             )
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    TransportBadge(
+                                        transport = customization.preferredTransport
+                                            ?: conversation?.lastTransport
+                                            ?: MessageTransport.SMS
+                                    )
+                                    conversation?.contactTag?.let { tag ->
+                                        Text(
+                                            text = tag,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                    }
+                                    if (newestFirst) {
+                                        Text(
+                                            text = "· Newest ↑",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { translateModeEnabled = !translateModeEnabled },
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .testTag("thread_translate_toggle_button")
+                                ) {
+                                    Icon(
+                                        Icons.Default.Translate,
+                                        contentDescription = "Toggle translate mode",
+                                        tint = if (translateModeEnabled) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val next = !settings.threadNewestFirst
+                                        repository.updateSettings { it.copy(threadNewestFirst = next) }
+                                        Toast.makeText(
+                                            context,
+                                            if (next) "Sorted: Newest on top" else "Sorted: Chronological",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.SwapVert,
+                                        contentDescription = "Toggle message sort order",
+                                        tint = if (newestFirst) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { showBlockConfirmDialog = true },
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .testTag("thread_top_block_button")
+                                ) {
+                                    Icon(
+                                        Icons.Default.Block,
+                                        contentDescription = "Block & mark spam",
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                                Box {
+                                    IconButton(
+                                        onClick = { showThreadMoreMenu = true },
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .testTag("thread_top_more_button")
+                                    ) {
+                                        Icon(Icons.Default.MoreVert, contentDescription = "More thread options")
+                                    }
+                                    DropdownMenu(
+                                        expanded = showThreadMoreMenu,
+                                        onDismissRequest = { showThreadMoreMenu = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Search in thread") },
+                                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                            onClick = {
+                                                showThreadMoreMenu = false
+                                                inThreadSearchOpen = !inThreadSearchOpen
+                                                if (!inThreadSearchOpen) inThreadQuery = ""
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Contact settings") },
+                                            leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
+                                            onClick = {
+                                                showThreadMoreMenu = false
+                                                showContactSheet = true
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    if (conversation?.note.isNullOrBlank()) "Add Contact Note"
+                                                    else "Edit Contact Note"
+                                                )
+                                            },
+                                            leadingIcon = { Icon(Icons.Default.EditNote, contentDescription = null) },
+                                            onClick = {
+                                                showThreadMoreMenu = false
+                                                showContactNoteDialog = true
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                         }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                     }
                 }
-            )
             }
         },
         bottomBar = {
