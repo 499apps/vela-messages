@@ -1,0 +1,4 @@
+Clickable Links Inside Messages & Contrast Fix:
+- Every URL in message bubbles (HTTPS/HTTP, www., bare domains, and multiple stacked links like Google Maps) is now underlined, highlighted, and individually clickable right inside the bubble.
+- Long-press still opens emoji reactions & menu, and double-tap still activates text selection without accidentally opening links.
+- Improved outgoing link preview card readability on dark and custom-colored bubbles.

@@ -18,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -292,17 +293,17 @@ fun BubbleLinkPreviewCard(
         ?.takeIf { it.isNotBlank() }
         ?: url.trim()
     val containerColor = if (isOutgoing) {
-        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.14f)
+        Color.Black.copy(alpha = 0.22f)
     } else {
         MaterialTheme.colorScheme.surfaceContainerHigh
     }
     val primaryText = if (isOutgoing) {
-        MaterialTheme.colorScheme.onPrimary
+        Color.White
     } else {
         MaterialTheme.colorScheme.onSurface
     }
     val secondaryText = if (isOutgoing) {
-        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f)
+        Color.White.copy(alpha = 0.82f)
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }

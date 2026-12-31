@@ -18,8 +18,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import org.velamessages.app.ui.components.AvatarBadge
 import org.velamessages.app.ui.components.ChatThemePickerDialog
+import org.velamessages.app.ui.components.ClickableMessageText
 import org.velamessages.app.ui.components.NoteChipBadge
 import org.velamessages.app.ui.components.NoteEditorDialog
+import org.velamessages.app.ui.components.buildLinkifiedMessageText
 import org.velamessages.app.platform.notifications.VelaNotificationManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -515,6 +517,21 @@ fun ThreadScreen(
 
     val copyToClipboard: (String) -> Unit = { text ->
         VelaClipboard.copyText(context, text)
+    }
+    val openMessageUrl: (String) -> Unit = { rawUrl ->
+        val trimmed = rawUrl.trim()
+        val safeUrl = if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) trimmed else "https://$trimmed"
+        val parsed = runCatching { Uri.parse(safeUrl) }.getOrNull()
+        val scheme = parsed?.scheme?.lowercase()
+        if (parsed != null && (scheme == "http" || scheme == "https")) {
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, parsed))
+            }.onFailure {
+                Toast.makeText(context, "No app found to open link", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
     val copySensitiveToClipboard: (String) -> Unit = { text ->
         VelaClipboard.copyText(context, text, label = "OTP Code", isSensitive = true)
@@ -2196,6 +2213,7 @@ fun ThreadScreen(
                 )
                 val bubbleColor = if (isOut) outgoingBubbleColor else incomingBubbleColor
                 val textColor = if (isOut) Color.White else MaterialTheme.colorScheme.onSurface
+                val linkColor = if (isOut) Color(0xFFE0F2FE) else MaterialTheme.colorScheme.primary
 
                 val bubbleEntities = remember(msg.id, entitiesByMessageId) {
                     val raw = entitiesByMessageId[msg.id].orEmpty().filter {
@@ -2472,8 +2490,11 @@ fun ThreadScreen(
                                         )
                                     }
                                     SelectionContainer {
+                                        val linkified = remember(group.captionText, linkColor) {
+                                            buildLinkifiedMessageText(group.captionText, linkColor)
+                                        }
                                         Text(
-                                            text = group.captionText,
+                                            text = linkified,
                                             color = textColor,
                                             style = MaterialTheme.typography.bodyLarge,
                                             modifier = Modifier.testTag("selectable_message_text_${msg.id}")
@@ -2570,11 +2591,38 @@ fun ThreadScreen(
                                     )
                             ) {
                                 if (group.captionText.isNotEmpty()) {
-                                    // Plain Text in default state so long-press opens ONLY emoji reactions with zero selection conflict.
-                                    Text(
+                                    // Individually clickable underlined links while preserving bubble tap/double-tap/long-press.
+                                    ClickableMessageText(
                                         text = group.captionText,
-                                        color = textColor,
-                                        style = MaterialTheme.typography.bodyLarge
+                                        textColor = textColor,
+                                        linkColor = linkColor,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        onOpenUrl = openMessageUrl,
+                                        onNonLinkTap = {
+                                            if (textSelectionMessageId != null) {
+                                                textSelectionMessageId = null
+                                                focusManager.clearFocus()
+                                            } else if (selectedMessageIds.isNotEmpty()) {
+                                                selectedMessageIds = if (msg.id in selectedMessageIds) {
+                                                    selectedMessageIds - msg.id
+                                                } else {
+                                                    selectedMessageIds + msg.id
+                                                }
+                                            } else {
+                                                infoTargetMessage = msg
+                                            }
+                                        },
+                                        onDoubleTap = {
+                                            viewForHaptics.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            reactionTargetMessage = null
+                                            textSelectionMessageId = msg.id
+                                        },
+                                        onLongPress = {
+                                            textSelectionMessageId = null
+                                            focusManager.clearFocus()
+                                            reactionTargetMessage = msg
+                                        },
+                                        modifier = Modifier.testTag("message_text_${msg.id}")
                                     )
                                 }
                                 val linkEntity = remember(bubbleEntities) {
