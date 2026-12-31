@@ -17,11 +17,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import org.velamessages.app.ui.components.AvatarBadge
+import org.velamessages.app.ui.components.BubbleLinkPreviewCarousel
 import org.velamessages.app.ui.components.ChatThemePickerDialog
 import org.velamessages.app.ui.components.ClickableMessageText
 import org.velamessages.app.ui.components.NoteChipBadge
 import org.velamessages.app.ui.components.NoteEditorDialog
 import org.velamessages.app.ui.components.buildLinkifiedMessageText
+import org.velamessages.app.ui.components.extractMessageLinks
 import org.velamessages.app.platform.notifications.VelaNotificationManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -2215,7 +2217,10 @@ fun ThreadScreen(
                 val textColor = if (isOut) Color.White else MaterialTheme.colorScheme.onSurface
                 val linkColor = if (isOut) Color(0xFFE0F2FE) else MaterialTheme.colorScheme.primary
 
-                val bubbleEntities = remember(msg.id, entitiesByMessageId) {
+                val messageLinkUrls = remember(group.captionText) {
+                    extractMessageLinks(group.captionText).map { it.normalizedUrl }.distinct()
+                }
+                val bubbleEntities = remember(msg.id, entitiesByMessageId, messageLinkUrls) {
                     val raw = entitiesByMessageId[msg.id].orEmpty().filter {
                         it.bucket in setOf(
                             IndexBucket.CODES,
@@ -2226,10 +2231,12 @@ fun ThreadScreen(
                     }
                     val hasStreetAddr = raw.any { it.bucket == IndexBucket.ADDRESSES && !it.value.startsWith("http") }
                     raw.filterNot { ent ->
-                        hasStreetAddr && (
-                            (ent.bucket == IndexBucket.ADDRESSES && ent.value.startsWith("http")) ||
-                            (ent.bucket == IndexBucket.LINKS && (ent.value.contains("maps.google.") || ent.value.contains("maps.apple.") || ent.value.contains("waze.com")))
-                        )
+                        (messageLinkUrls.isNotEmpty() && ent.bucket == IndexBucket.LINKS) ||
+                            (messageLinkUrls.isNotEmpty() && ent.bucket == IndexBucket.ADDRESSES && ent.value.startsWith("http")) ||
+                            (hasStreetAddr && (
+                                (ent.bucket == IndexBucket.ADDRESSES && ent.value.startsWith("http")) ||
+                                (ent.bucket == IndexBucket.LINKS && (ent.value.contains("maps.google.") || ent.value.contains("maps.apple.") || ent.value.contains("waze.com")))
+                            ))
                     }.take(3)
                 }
 
@@ -2500,26 +2507,6 @@ fun ThreadScreen(
                                             modifier = Modifier.testTag("selectable_message_text_${msg.id}")
                                         )
                                     }
-                                    val linkEntity = remember(bubbleEntities) {
-                                        bubbleEntities.firstOrNull { it.bucket == IndexBucket.LINKS }
-                                    }
-                                    if (linkEntity != null) {
-                                        var richPreview by remember(linkEntity.value, settings.richLinkPreviewsEnabled) {
-                                            mutableStateOf<RichLinkPreview?>(null)
-                                        }
-                                        LaunchedEffect(linkEntity.value, settings.richLinkPreviewsEnabled) {
-                                            if (settings.richLinkPreviewsEnabled) {
-                                                richPreview = LinkMetadataFetcher.fetchIfEnabled(linkEntity.value, true)
-                                            }
-                                        }
-                                        BubbleLinkPreviewCard(
-                                            url = linkEntity.value,
-                                            richPreview = richPreview,
-                                            isOutgoing = isOut,
-                                            onClick = { launchExternalEntityAction(linkEntity) },
-                                            modifier = Modifier.padding(top = 6.dp)
-                                        )
-                                    }
                                     Spacer(Modifier.height(4.dp))
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -2623,28 +2610,6 @@ fun ThreadScreen(
                                             reactionTargetMessage = msg
                                         },
                                         modifier = Modifier.testTag("message_text_${msg.id}")
-                                    )
-                                }
-                                val linkEntity = remember(bubbleEntities) {
-                                    bubbleEntities.firstOrNull { it.bucket == IndexBucket.LINKS }
-                                }
-                                if (linkEntity != null) {
-                                    var richPreview by remember(linkEntity.value, settings.richLinkPreviewsEnabled) {
-                                        mutableStateOf<RichLinkPreview?>(null)
-                                    }
-                                    LaunchedEffect(linkEntity.value, settings.richLinkPreviewsEnabled, conversation?.displayName, conversation?.category) {
-                                        val isSavedContact = !conversation?.displayName.isNullOrBlank() &&
-                                            conversation?.category != org.velamessages.app.data.InboxCategory.SPAM
-                                        if (settings.richLinkPreviewsEnabled && isSavedContact) {
-                                            richPreview = LinkMetadataFetcher.fetchIfEnabled(linkEntity.value, true)
-                                        }
-                                    }
-                                    BubbleLinkPreviewCard(
-                                        url = linkEntity.value,
-                                        richPreview = richPreview,
-                                        isOutgoing = isOut,
-                                        onClick = { launchExternalEntityAction(linkEntity) },
-                                        modifier = Modifier.padding(top = 6.dp)
                                     )
                                 }
                                 Spacer(Modifier.height(4.dp))
@@ -2776,6 +2741,23 @@ fun ThreadScreen(
                                 }
                             }
                         }
+                    }
+
+                    // Horizontal swipeable link preview carousel under message bubble (like images/videos)
+                    if (messageLinkUrls.isNotEmpty()) {
+                        val allowRemoteRichPreview = settings.richLinkPreviewsEnabled &&
+                            !conversation?.displayName.isNullOrBlank() &&
+                            conversation?.category != org.velamessages.app.data.InboxCategory.SPAM
+                        BubbleLinkPreviewCarousel(
+                            messageId = msg.id,
+                            urls = messageLinkUrls,
+                            isOutgoing = isOut,
+                            allowRemotePreview = allowRemoteRichPreview,
+                            onOpenUrl = openMessageUrl,
+                            modifier = Modifier
+                                .padding(top = 6.dp)
+                                .fillMaxWidth()
+                        )
                     }
 
                     // Inline private message note badge (tappable to edit/remove)

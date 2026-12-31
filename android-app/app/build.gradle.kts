@@ -36,8 +36,8 @@ android {
         applicationId = "org.velamessages.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 42
-        versionName = "1.2.28"
+        versionCode = 43
+        versionName = "1.2.29"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

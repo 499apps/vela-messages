@@ -1,6 +1,9 @@
 package org.velamessages.app.data
 
+import android.graphics.BitmapFactory
 import android.util.LruCache
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -37,7 +40,8 @@ data class RichLinkPreview(
     val url: String,
     val title: String?,
     val description: String?,
-    val siteName: String?
+    val siteName: String?,
+    val imageUrl: String? = null
 )
 
 private val META_TAG_REGEX = Regex("<meta\\b([^>]*)>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
@@ -62,6 +66,8 @@ fun parseOpenGraphMeta(url: String, html: String): RichLinkPreview? {
     var twitterDescription: String? = null
     var metaDescription: String? = null
     var ogSiteName: String? = null
+    var ogImage: String? = null
+    var twitterImage: String? = null
 
     for (match in META_TAG_REGEX.findAll(html)) {
         val attrs = HashMap<String, String>(4)
@@ -79,6 +85,8 @@ fun parseOpenGraphMeta(url: String, html: String): RichLinkPreview? {
             "twitter:description" -> if (twitterDescription == null) twitterDescription = content
             "description" -> if (metaDescription == null) metaDescription = content
             "og:site_name" -> if (ogSiteName == null) ogSiteName = content
+            "og:image", "og:image:secure_url" -> if (ogImage == null) ogImage = content
+            "twitter:image", "twitter:image:src" -> if (twitterImage == null) twitterImage = content
         }
     }
 
@@ -91,14 +99,20 @@ fun parseOpenGraphMeta(url: String, html: String): RichLinkPreview? {
     val resolvedTitle = (ogTitle ?: twitterTitle ?: htmlTitle)?.take(160)
     val resolvedDescription = (ogDescription ?: twitterDescription ?: metaDescription)?.take(280)
     val resolvedSiteName = ogSiteName?.take(80)
+    val resolvedImageUrl = (ogImage ?: twitterImage)?.let { rawImg ->
+        val abs = runCatching { URI(cleanUrl).resolve(rawImg).toString() }.getOrNull() ?: return@let null
+        val pathOnly = abs.lowercase().substringBefore('?').substringBefore('#')
+        if (isHttpsUrl(abs) && !pathOnly.endsWith(".svg") && !pathOnly.endsWith(".ico")) abs else null
+    }
 
-    if (resolvedTitle == null && resolvedDescription == null) return null
+    if (resolvedTitle == null && resolvedDescription == null && resolvedImageUrl == null) return null
 
     return RichLinkPreview(
         url = cleanUrl,
         title = resolvedTitle,
         description = resolvedDescription,
-        siteName = resolvedSiteName
+        siteName = resolvedSiteName,
+        imageUrl = resolvedImageUrl
     )
 }
 
@@ -142,10 +156,13 @@ object LinkMetadataFetcher {
     private const val CONNECT_TIMEOUT_MS = 4_000
     private const val READ_TIMEOUT_MS = 4_000
     private const val MAX_HTML_BYTES = 64 * 1024
+    private const val MAX_IMAGE_BYTES = 1536 * 1024
+    private const val MAX_IMAGE_DIM_PX = 480
     private const val MAX_REDIRECT_HOPS = 3
 
     private val cacheLock = Any()
     private val cache = LruCache<String, RichLinkPreview>(64)
+    private val imageCache = LruCache<String, ImageBitmap>(16)
 
     /** Returns true if [addr] is private, loopback, link-local, multicast, CGNAT, or IPv6 ULA (SSRF blocked). */
     fun isBlockedAddress(addr: InetAddress): Boolean {
@@ -270,6 +287,86 @@ object LinkMetadataFetcher {
                         }
                     }
                     return@withContext preview
+                }
+                null
+            } catch (_: Throwable) {
+                null
+            } finally {
+                runCatching { connection?.disconnect() }
+            }
+        }
+    }
+
+    /**
+     * Fetches and downscales an optional HTTPS `og:image` hero thumbnail into an in-memory LRU cache.
+     * Enforces HTTPS-only, public-IP SSRF checks on every redirect hop, 1.5 MB cap, and <= 480px decode.
+     */
+    suspend fun fetchPreviewImageBitmap(imageUrl: String): ImageBitmap? {
+        val cleanUrl = imageUrl.trim()
+        if (!isHttpsUrl(cleanUrl)) return null
+        synchronized(cacheLock) {
+            imageCache.get(cleanUrl)?.let { return it }
+        }
+        return withContext(Dispatchers.IO) {
+            var currentUrl = cleanUrl
+            var connection: HttpURLConnection? = null
+            try {
+                for (hop in 0..MAX_REDIRECT_HOPS) {
+                    if (!isSafePublicHttpsUrl(currentUrl)) return@withContext null
+                    connection?.disconnect()
+                    connection = (URL(currentUrl).openConnection() as? HttpURLConnection) ?: return@withContext null
+                    connection.instanceFollowRedirects = false
+                    connection.connectTimeout = CONNECT_TIMEOUT_MS
+                    connection.readTimeout = READ_TIMEOUT_MS
+                    connection.useCaches = false
+                    connection.setRequestProperty("Accept", "image/webp,image/jpeg,image/png,image/*")
+                    connection.setRequestProperty("User-Agent", "VelaMessages/1.2 LinkPreview")
+                    connection.connect()
+
+                    val status = connection.responseCode
+                    if (status in 300..399) {
+                        val location = connection.getHeaderField("Location")?.trim().orEmpty()
+                        if (location.isEmpty() || hop == MAX_REDIRECT_HOPS) return@withContext null
+                        val nextUrl = runCatching { URI(currentUrl).resolve(location).toString() }.getOrNull()
+                            ?: return@withContext null
+                        if (!isHttpsUrl(nextUrl)) return@withContext null
+                        currentUrl = nextUrl
+                        continue
+                    }
+                    if (status !in 200..299) return@withContext null
+                    val contentLength = connection.contentLengthLong
+                    if (contentLength > MAX_IMAGE_BYTES) return@withContext null
+
+                    val bytes = ByteArrayOutputStream(16_384)
+                    connection.inputStream.use { input ->
+                        val buffer = ByteArray(8192)
+                        var total = 0
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            total += read
+                            if (total > MAX_IMAGE_BYTES) return@withContext null
+                            bytes.write(buffer, 0, read)
+                        }
+                    }
+                    val raw = bytes.toByteArray()
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+                    var sample = 1
+                    while ((bounds.outWidth / sample) > MAX_IMAGE_DIM_PX || (bounds.outHeight / sample) > MAX_IMAGE_DIM_PX) {
+                        sample *= 2
+                    }
+                    val bmp = BitmapFactory.decodeByteArray(
+                        raw,
+                        0,
+                        raw.size,
+                        BitmapFactory.Options().apply { inSampleSize = sample }
+                    )?.asImageBitmap() ?: return@withContext null
+                    synchronized(cacheLock) {
+                        imageCache.put(cleanUrl, bmp)
+                    }
+                    return@withContext bmp
                 }
                 null
             } catch (_: Throwable) {

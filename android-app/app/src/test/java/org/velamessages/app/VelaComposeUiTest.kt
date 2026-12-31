@@ -12,6 +12,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
@@ -329,16 +330,16 @@ class VelaComposeUiTest {
             }
         }
 
-        val oldBounds = composeRule.onNodeWithText("Just wrapped up", substring = true).getUnclippedBoundsInRoot()
-        val newBounds = composeRule.onNodeWithText("Are we still on for ramen", substring = true).getUnclippedBoundsInRoot()
-        assertTrue("Default chronological should place older above newer", oldBounds.top < newBounds.top)
+        val midBounds = composeRule.onNodeWithTag("message_bubble_m_maya_2", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val newBounds = composeRule.onNodeWithTag("message_bubble_m_maya_3", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue("Default chronological should place older above newer", midBounds.top < newBounds.top)
 
         composeRule.onNodeWithContentDescription("Toggle message sort order").performClick()
         composeRule.waitForIdle()
 
-        val oldAfter = composeRule.onNodeWithText("Just wrapped up", substring = true).getUnclippedBoundsInRoot()
-        val newAfter = composeRule.onNodeWithText("Are we still on for ramen", substring = true).getUnclippedBoundsInRoot()
-        assertTrue("Newest-first should place newer above older", newAfter.top < oldAfter.top)
+        val midAfter = composeRule.onNodeWithTag("message_bubble_m_maya_2", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val newAfter = composeRule.onNodeWithTag("message_bubble_m_maya_3", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue("Newest-first should place newer above older", newAfter.top < midAfter.top)
     }
 
     @Test
@@ -358,7 +359,11 @@ class VelaComposeUiTest {
             }
         }
 
+        composeRule.onNodeWithTag("thread_messages_list", useUnmergedTree = true).performScrollToIndex(0)
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("Today").assertIsDisplayed()
+        composeRule.onNodeWithTag("thread_messages_list", useUnmergedTree = true).performScrollToIndex(2)
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("672 Geary St").assertIsDisplayed()
         composeRule.onNodeWithTag("audio_speed_button").assertIsDisplayed()
         composeRule.onNodeWithTag("audio_speed_button").performClick()

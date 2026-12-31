@@ -8,12 +8,16 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.doubleClick
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -26,6 +30,7 @@ import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.velamessages.app.data.MessageDirection
 import org.velamessages.app.data.VelaRepository
+import org.velamessages.app.data.parseOpenGraphMeta
 import org.velamessages.app.platform.background.UndoSendController
 import org.velamessages.app.ui.components.MESSAGE_LINK_TAG
 import org.velamessages.app.ui.components.buildLinkifiedMessageText
@@ -203,5 +208,135 @@ class MessageClickableLinksTest {
                 .fetchSemanticsNodes().isNotEmpty()
         )
         assertNull(shadowApp.nextStartedActivity)
+    }
+
+    @Test
+    fun parseOpenGraphMeta_extractsHttpsOgImageAndSkipsSvgOrHttpImages() {
+        val htmlHttps = """
+            <html><head>
+              <meta property="og:title" content="Pillars of Creation" />
+              <meta property="og:image" content="/media/pillars.jpg" />
+            </head></html>
+        """.trimIndent()
+        val parsed = parseOpenGraphMeta("https://www.nasa.gov/pillars", htmlHttps)
+        assertEquals("https://www.nasa.gov/media/pillars.jpg", parsed?.imageUrl)
+
+        val htmlSvg = """
+            <html><head>
+              <meta property="og:title" content="Vector Only" />
+              <meta property="og:image" content="https://example.com/logo.svg" />
+            </head></html>
+        """.trimIndent()
+        assertNull(parseOpenGraphMeta("https://example.com/page", htmlSvg)?.imageUrl)
+
+        val htmlHttp = """
+            <html><head>
+              <meta property="og:title" content="Insecure Image" />
+              <meta property="og:image" content="http://example.com/pic.jpg" />
+            </head></html>
+        """.trimIndent()
+        assertNull(parseOpenGraphMeta("https://example.com/page", htmlHttp)?.imageUrl)
+    }
+
+    @Test
+    fun threadScreen_multipleLinksInMessage_rendersHorizontalCarouselUnderBubbleAndOpensEachCard() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val shadowApp = Shadows.shadowOf(app)
+        val repo = VelaRepository(seedSampleData = false)
+        val conv = repo.getOrCreateConversation("+14155550188", displayName = "Road Trip")
+        val msg = repo.queueOutgoingMessage(
+            conversationId = conv.id,
+            body = threeMapsBody,
+            sim = null,
+            transport = org.velamessages.app.data.MessageTransport.SMS,
+            pendingUndo = false
+        )
+
+        composeRule.setContent {
+            MaterialTheme {
+                ThreadScreen(
+                    activity = null,
+                    repository = repo,
+                    undoSendController = UndoSendController(repo),
+                    conversationId = conv.id,
+                    onBack = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val bubbleBounds = composeRule.onNodeWithTag("message_bubble_${msg.id}", useUnmergedTree = true)
+            .getUnclippedBoundsInRoot()
+        val carouselBounds = composeRule.onNodeWithTag("link_preview_carousel_${msg.id}", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected carousel (top=${carouselBounds.top}) directly under bubble (bottom=${bubbleBounds.bottom})",
+            carouselBounds.top >= bubbleBounds.bottom - 2.dp
+        )
+
+        val card0 = composeRule.onNodeWithTag("link_preview_card_${msg.id}_0", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        val card1 = composeRule.onNodeWithTag("link_preview_card_${msg.id}_1", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        assertTrue("Expected horizontal cards: card0.left=${card0.left} < card1.left=${card1.left}", card0.left < card1.left)
+        assertTrue(
+            "Expected cards on same horizontal row: card0.top=${card0.top}, card1.top=${card1.top}",
+            kotlin.math.abs((card0.top - card1.top).value) < 4f
+        )
+
+        val expected = listOf(
+            "https://maps.app.goo.gl/noxqvqR4cLLtRrF4A?g_st=ac",
+            "https://maps.app.goo.gl/Nks59ScEsWjporQK6?g_st=ac",
+            "https://maps.app.goo.gl/ASa8d6VMuwoXoZeX7?g_st=ac"
+        )
+        for ((idx, url) in expected.withIndex()) {
+            composeRule.onNodeWithTag("link_preview_carousel_${msg.id}", useUnmergedTree = true)
+                .performScrollToIndex(idx)
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("link_preview_card_${msg.id}_$idx", useUnmergedTree = true)
+                .performClick()
+            val started = shadowApp.nextStartedActivity
+            assertEquals(Intent.ACTION_VIEW, started.action)
+            assertEquals(url, started.dataString)
+        }
+    }
+
+    @Test
+    fun threadScreen_singleLinkMessage_rendersSinglePreviewCardUnderBubbleAndOpensUrl() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val shadowApp = Shadows.shadowOf(app)
+        val repo = VelaRepository(seedSampleData = false)
+        val msg = repo.onIncomingSms(
+            senderAddress = "+14155550191",
+            body = "Check out https://499apps.com/vela",
+            sentAtMs = 1_000L,
+            receivedAtMs = 1_000L,
+            simSubscriptionId = 1,
+            simSlot = 0
+        )!!.first
+
+        composeRule.setContent {
+            MaterialTheme {
+                ThreadScreen(
+                    activity = null,
+                    repository = repo,
+                    undoSendController = UndoSendController(repo),
+                    conversationId = msg.conversationId,
+                    onBack = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("link_preview_carousel_${msg.id}", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("link_preview_card_${msg.id}_0", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .performClick()
+        val started = shadowApp.nextStartedActivity
+        assertEquals(Intent.ACTION_VIEW, started.action)
+        assertEquals("https://499apps.com/vela", started.dataString)
     }
 }

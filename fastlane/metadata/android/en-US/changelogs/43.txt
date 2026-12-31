@@ -1,0 +1,4 @@
+Horizontal Link Preview Carousel Under Messages:
+- Links in messages now render a swipeable horizontal preview carousel directly underneath the bubble (matching images & videos), with "1 / N" counter pills and smart icons for Maps, YouTube, and web links.
+- Added opt-in OpenGraph hero thumbnail fetching (HTTPS-only, SSRF-safe, cached in memory) for saved contacts.
+- Removed redundant inline link chips beneath the new carousel.
