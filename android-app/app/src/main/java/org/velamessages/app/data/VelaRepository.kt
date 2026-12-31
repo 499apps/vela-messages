@@ -114,7 +114,8 @@ class VelaRepository(
     private val _pinnedSnippets = MutableStateFlow<List<PinnedSnippet>>(emptyList())
     val pinnedSnippets: StateFlow<List<PinnedSnippet>> = _pinnedSnippets.asStateFlow()
 
-    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private var persistJob: Job? = null
 
     private val _dedupKeys = mutableSetOf<String>()
@@ -435,7 +436,8 @@ class VelaRepository(
         address: String,
         displayName: String? = null,
         androidThreadId: Long? = null,
-        participants: List<String>? = null
+        participants: List<String>? = null,
+        persist: Boolean = true
     ): Conversation {
         val rawParticipants = (participants ?: listOf(address))
             .map { it.trim() }
@@ -455,15 +457,21 @@ class VelaRepository(
                 false
             }
         }
+        val cleanDisplayName = displayName?.trim()?.takeIf { it.isNotEmpty() }
         if (existing != null) {
-            val shouldUpdateName = !displayName.isNullOrBlank() && existing.displayName.isNullOrBlank()
+            val shouldUpdateName = cleanDisplayName != null && (
+                existing.displayName.isNullOrBlank() ||
+                    (isDisplayNamePhoneOnly(existing.displayName, existing.participants) &&
+                        !isDisplayNamePhoneOnly(cleanDisplayName, existing.participants))
+                )
             val shouldUpdateThread = androidThreadId != null && androidThreadId > 0L && existing.androidThreadId == null
             if (shouldUpdateName || shouldUpdateThread) {
                 val updated = existing.copy(
-                    displayName = if (shouldUpdateName) displayName else existing.displayName,
+                    displayName = if (shouldUpdateName) cleanDisplayName else existing.displayName,
                     androidThreadId = if (shouldUpdateThread) androidThreadId else existing.androidThreadId
                 )
                 _conversations.update { list -> list.map { if (it.id == existing.id) updated else it } }
+                if (persist) persistIncrementalConversations(setOf(updated.id))
                 return updated
             }
             return existing
@@ -473,13 +481,73 @@ class VelaRepository(
             id = "conv_${UUID.randomUUID().toString().take(8)}",
             androidThreadId = androidThreadId?.takeIf { it > 0L },
             participants = rawParticipants,
-            displayName = displayName,
+            displayName = cleanDisplayName,
             isGroup = isGroup,
             category = InboxCategory.PERSONAL,
             lastMessageAtMs = System.currentTimeMillis()
         )
         _conversations.update { listOf(newConv) + it }
+        if (persist) persistIncrementalConversations(setOf(newConv.id))
         return newConv
+    }
+
+    private fun isDisplayNamePhoneOnly(displayName: String?, participants: List<String>): Boolean {
+        val trimmed = displayName?.trim().orEmpty()
+        if (trimmed.isEmpty()) return true
+        val nameKey = canonicalPhoneMatchKey(trimmed)
+        if (nameKey.isEmpty()) return true
+        return trimmed.none { it.isLetter() } &&
+            participants.any { canonicalPhoneMatchKey(it) == nameKey }
+    }
+
+    /**
+     * Explicitly updates a conversation's saved display name and persists it to SQLite.
+     */
+    fun updateConversationDisplayName(conversationId: String, rawName: String?) {
+        val cleaned = rawName?.trim()?.takeIf { it.isNotEmpty() }
+        var changed = false
+        _conversations.update { list ->
+            list.map {
+                if (it.id == conversationId && it.displayName != cleaned) {
+                    changed = true
+                    it.copy(displayName = cleaned)
+                } else it
+            }
+        }
+        if (changed) {
+            persistIncrementalConversations(setOf(conversationId))
+        }
+    }
+
+    /**
+     * Refreshes unnamed or phone-number-only 1:1 conversations from a canonical-phone-key map
+     * of device contact display names, persisting any changed conversations to SQLite.
+     */
+    fun syncContactNamesFromMap(nameByCanonicalKey: Map<String, String>): Int {
+        if (nameByCanonicalKey.isEmpty()) return 0
+        val updatedIds = mutableSetOf<String>()
+        _conversations.update { list ->
+            list.map { conv ->
+                if (conv.isGroup) return@map conv
+                val primary = conv.participants.firstOrNull().orEmpty()
+                val key = canonicalPhoneMatchKey(primary)
+                if (key.isEmpty()) return@map conv
+                val resolved = nameByCanonicalKey[key]?.trim()?.takeIf { it.isNotEmpty() } ?: return@map conv
+                val shouldUpdate = conv.displayName.isNullOrBlank() ||
+                    (isDisplayNamePhoneOnly(conv.displayName, conv.participants) &&
+                        !isDisplayNamePhoneOnly(resolved, conv.participants))
+                if (shouldUpdate && conv.displayName != resolved) {
+                    updatedIds.add(conv.id)
+                    conv.copy(displayName = resolved)
+                } else {
+                    conv
+                }
+            }
+        }
+        if (updatedIds.isNotEmpty()) {
+            persistIncrementalConversations(updatedIds)
+        }
+        return updatedIds.size
     }
 
     /** Returns true if [key] (e.g., `"sms:123"` or `"mms:456"`) was already imported. */
@@ -1005,7 +1073,8 @@ class VelaRepository(
         simSlot: Int?,
         androidMsgId: Long? = null,
         transport: MessageTransport = MessageTransport.SMS,
-        isRead: Boolean = false
+        isRead: Boolean = false,
+        displayName: String? = null
     ): Pair<Message, OtpExtract?>? {
         val dedup = bridge.computeDedupKey(
             androidMsgId,
@@ -1018,7 +1087,7 @@ class VelaRepository(
             return null
         }
 
-        val conv = getOrCreateConversation(senderAddress)
+        val conv = getOrCreateConversation(senderAddress, displayName = displayName, persist = false)
         val msg = Message(
             conversationId = conv.id,
             androidMsgId = androidMsgId,
@@ -1344,7 +1413,8 @@ class VelaRepository(
         val conv = getOrCreateConversation(
             address = senderAddress,
             displayName = displayName,
-            participants = cleanParts
+            participants = cleanParts,
+            persist = false
         )
         val msgId = "mms_${UUID.randomUUID().toString().take(8)}"
         val boundAtts = attachments.map { it.copy(messageId = msgId) }
@@ -1631,7 +1701,16 @@ class VelaRepository(
     internal fun persistNowSyncForTest() {
         val db = localDb ?: return
         persistJob?.cancel()
-        db.saveSnapshot(exportDiskSnapshot())
+        val done = kotlinx.coroutines.CompletableDeferred<Unit>()
+        persistScope.launch {
+            try {
+                db.saveSnapshot(exportDiskSnapshot())
+                done.complete(Unit)
+            } catch (t: Throwable) {
+                done.completeExceptionally(t)
+            }
+        }
+        kotlinx.coroutines.runBlocking { done.await() }
     }
 
     private fun loadRecentEmojis(): List<String> {

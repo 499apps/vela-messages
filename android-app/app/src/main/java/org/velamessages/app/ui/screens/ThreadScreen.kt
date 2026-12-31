@@ -106,6 +106,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
@@ -171,6 +172,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import org.velamessages.app.data.canonicalPhoneMatchKey
+import org.velamessages.app.platform.contacts.ContactPhotoCache
+import org.velamessages.app.platform.contacts.buildSaveToPhoneContactsIntent
 import kotlin.math.roundToInt
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -712,11 +718,33 @@ fun ThreadScreen(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
+    val refreshThreadContactName: () -> Unit = {
+        val currentConv = repository.conversations.value.firstOrNull { it.id == conversationId }
+        val primary = if (currentConv != null && !currentConv.isGroup) {
+            currentConv.participants.firstOrNull()?.takeIf(String::isNotBlank)
+        } else null
+        if (primary != null) {
+            scope.launch {
+                val resolvedName = withContext(Dispatchers.IO) {
+                    ContactPhotoCache.lookupContactNameSync(context, primary)
+                }
+                if (!resolvedName.isNullOrBlank()) {
+                    val updated = repository.syncContactNamesFromMap(
+                        mapOf(canonicalPhoneMatchKey(primary) to resolvedName)
+                    )
+                    if (updated > 0) {
+                        ContactPhotoCache.clear()
+                    }
+                }
+            }
+        }
+    }
     DisposableEffect(lifecycleOwner, conversationId) {
         if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             VelaNotificationManager.activeConversationId = conversationId
             repository.markConversationRead(conversationId)
             VelaNotificationManager.cancelConversationNotifications(context, conversationId)
+            refreshThreadContactName()
         }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -724,6 +752,7 @@ fun ThreadScreen(
                     VelaNotificationManager.activeConversationId = conversationId
                     repository.markConversationRead(conversationId)
                     VelaNotificationManager.cancelConversationNotifications(context, conversationId)
+                    refreshThreadContactName()
                 }
                 Lifecycle.Event.ON_PAUSE -> {
                     if (VelaNotificationManager.activeConversationId == conversationId) {
@@ -1076,6 +1105,26 @@ fun ThreadScreen(
                                                 showContactSheet = true
                                             }
                                         )
+                                        val savePhoneNumber = if (conversation != null && !conversation.isGroup) {
+                                            conversation.participants.firstOrNull()?.takeIf(String::isNotBlank)
+                                        } else null
+                                        if (savePhoneNumber != null) {
+                                            DropdownMenuItem(
+                                                text = { Text("Save to Phone Contacts") },
+                                                leadingIcon = { Icon(Icons.Default.PersonAdd, contentDescription = null) },
+                                                onClick = {
+                                                    showThreadMoreMenu = false
+                                                    val intent = buildSaveToPhoneContactsIntent(
+                                                        phoneNumber = savePhoneNumber,
+                                                        displayName = conversation?.displayName
+                                                    )
+                                                    val launched = runCatching { context.startActivity(intent) }.isSuccess
+                                                    if (!launched) {
+                                                        Toast.makeText(context, "No Contacts app found", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            )
+                                        }
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
@@ -3353,121 +3402,192 @@ fun ThreadScreen(
         )
     }
 
-    // Per-Contact Customization Sheet
+    // Per-Contact Customization Dialog (symmetric shape for reliable touch handling across devices & tests)
     if (showContactSheet && conversation != null) {
-        var tempTag by remember { mutableStateOf(conversation.contactTag.orEmpty()) }
-        var reminderMins by remember { mutableStateOf(customization.repeatReminderMinutes?.toString().orEmpty()) }
-        ModalBottomSheet(onDismissRequest = { showContactSheet = false }) {
-            Column(
+        val primaryNumber = conversation.participants.firstOrNull().orEmpty().trim()
+        var tempDisplayName by remember(conversation.id, conversation.displayName) {
+            mutableStateOf(conversation.displayName.orEmpty())
+        }
+        var tempTag by remember(conversation.id, conversation.contactTag) {
+            mutableStateOf(conversation.contactTag.orEmpty())
+        }
+        var reminderMins by remember(conversation.id, customization.repeatReminderMinutes) {
+            mutableStateOf(customization.repeatReminderMinutes?.toString().orEmpty())
+        }
+        Dialog(
+            onDismissRequest = { showContactSheet = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .fillMaxWidth(0.92f)
+                    .heightIn(max = 680.dp)
+                    .testTag("contact_settings_dialog"),
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                tonalElevation = 6.dp
             ) {
-                Text("Customize · ${conversation.title}", style = MaterialTheme.typography.titleLarge)
-
-                OutlinedTextField(
-                    value = tempTag,
-                    onValueChange = { tempTag = it },
-                    label = { Text("Temporary contact tag (local only)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = reminderMins,
-                    onValueChange = { reminderMins = it.filter(Char::isDigit) },
-                    label = { Text("Repeat unread reminder (minutes, 0 = off)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("VIP Priority Contact")
-                    Switch(
-                        checked = customization.isVip,
-                        onCheckedChange = {
-                            repository.updateThreadCustomization(customization.copy(isVip = it))
-                        }
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Lock inside Biometric Vault")
-                    Switch(
-                        checked = conversation.isVaultLocked,
-                        onCheckedChange = {
-                            repository.applySwipeAction(conversationId, org.velamessages.app.data.SwipeAction.MOVE_TO_VAULT)
-                        }
-                    )
-                }
-
-                Text("Bubble Color", style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    listOf(0xFF0284C7L, 0xFF059669L, 0xFF7C3AEDL, 0xFFD97706L, 0xFFBE185DL).forEach { color ->
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(Color(color))
-                                .clickable {
-                                    repository.updateThreadCustomization(
-                                        customization.copy(bubbleOutgoingArgb = color)
-                                    )
-                                }
-                        )
-                    }
-                }
-
-                Text("Assign to Folder", style = MaterialTheme.typography.labelMedium)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    folders.forEach { folder ->
-                        val assigned = folder.id in conversation.folderIds
-                        FilterChip(
-                            selected = assigned,
-                            onClick = { repository.assignFolder(conversationId, folder.id, !assigned) },
-                            label = { Text(folder.name) }
-                        )
-                    }
-                }
-
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 6.dp, bottom = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Button(
-                        onClick = {
-                            repository.updateContactTag(conversationId, tempTag)
-                            repository.updateThreadCustomization(
-                                customization.copy(repeatReminderMinutes = reminderMins.toIntOrNull())
+                    Text("Customize · ${conversation.title}", style = MaterialTheme.typography.titleLarge)
+
+                    OutlinedTextField(
+                        value = tempDisplayName,
+                        onValueChange = { tempDisplayName = it },
+                        label = { Text("Contact name") },
+                        singleLine = true,
+                        keyboardOptions = EnglishTextFormatting.wordsKeyboardOptions,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("contact_sheet_name_input")
+                    )
+
+                    if (!conversation.isGroup && primaryNumber.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                repository.updateConversationDisplayName(conversationId, tempDisplayName)
+                                val intent = buildSaveToPhoneContactsIntent(
+                                    phoneNumber = primaryNumber,
+                                    displayName = tempDisplayName.ifBlank { conversation.displayName }
+                                )
+                                val launched = runCatching { context.startActivity(intent) }.isSuccess
+                                Toast.makeText(
+                                    context,
+                                    if (launched) "Opening Contacts app..." else "No Contacts app found",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("contact_sheet_save_to_phone_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PersonAdd,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
                             )
-                            showContactSheet = false
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Save Changes", maxLines = 1, softWrap = false)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Save to Phone Contacts", maxLines = 1, softWrap = false)
+                        }
                     }
-                    OutlinedButton(
-                        onClick = {
-                            repository.markConversationAsSpam(conversationId)
-                            showContactSheet = false
-                            onBack()
-                        },
+
+                    OutlinedTextField(
+                        value = tempTag,
+                        onValueChange = { tempTag = it },
+                        label = { Text("Temporary contact tag (local only)") },
+                        singleLine = true,
                         modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = reminderMins,
+                        onValueChange = { reminderMins = it.filter(Char::isDigit) },
+                        label = { Text("Repeat unread reminder (minutes, 0 = off)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Block & Mark Spam", color = Color(0xFFEF4444), maxLines = 1, softWrap = false)
+                        Text("VIP Priority Contact")
+                        Switch(
+                            checked = customization.isVip,
+                            onCheckedChange = {
+                                repository.updateThreadCustomization(customization.copy(isVip = it))
+                            }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Lock inside Biometric Vault")
+                        Switch(
+                            checked = conversation.isVaultLocked,
+                            onCheckedChange = {
+                                repository.applySwipeAction(conversationId, org.velamessages.app.data.SwipeAction.MOVE_TO_VAULT)
+                            }
+                        )
+                    }
+
+                    Text("Bubble Color", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        listOf(0xFF0284C7L, 0xFF059669L, 0xFF7C3AEDL, 0xFFD97706L, 0xFFBE185DL).forEach { color ->
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(color))
+                                    .clickable {
+                                        repository.updateThreadCustomization(
+                                            customization.copy(bubbleOutgoingArgb = color)
+                                        )
+                                    }
+                            )
+                        }
+                    }
+
+                    Text("Assign to Folder", style = MaterialTheme.typography.labelMedium)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        folders.forEach { folder ->
+                            val assigned = folder.id in conversation.folderIds
+                            FilterChip(
+                                selected = assigned,
+                                onClick = { repository.assignFolder(conversationId, folder.id, !assigned) },
+                                label = { Text(folder.name) }
+                            )
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                repository.updateConversationDisplayName(conversationId, tempDisplayName)
+                                repository.updateContactTag(conversationId, tempTag)
+                                repository.updateThreadCustomization(
+                                    customization.copy(repeatReminderMinutes = reminderMins.toIntOrNull())
+                                )
+                                showContactSheet = false
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("contact_sheet_save_button")
+                        ) {
+                            Text("Save Changes", maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                repository.markConversationAsSpam(conversationId)
+                                showContactSheet = false
+                                onBack()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Block & Mark Spam", color = Color(0xFFEF4444), maxLines = 1, softWrap = false)
+                        }
+                        TextButton(
+                            onClick = { showContactSheet = false },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Close", maxLines = 1, softWrap = false)
+                        }
                     }
                 }
             }

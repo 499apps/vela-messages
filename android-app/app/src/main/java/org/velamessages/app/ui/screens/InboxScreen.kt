@@ -137,7 +137,9 @@ import org.velamessages.app.data.SearchQuery
 import org.velamessages.app.data.SimInfo
 import org.velamessages.app.data.SwipeAction
 import org.velamessages.app.data.VelaRepository
+import org.velamessages.app.platform.contacts.ContactPhotoCache
 import org.velamessages.app.platform.contacts.queryDeviceContacts
+import org.velamessages.app.platform.contacts.resolveContactNamesForNumbers
 import org.velamessages.app.platform.security.VaultBiometricManager
 import org.velamessages.app.platform.telephony.DefaultSmsRoleManager
 import org.velamessages.app.platform.telephony.TelephonySyncWorker
@@ -243,10 +245,26 @@ fun InboxScreen(
         }
     }
 
+    val syncContactsIntoInbox: () -> Unit = {
+        val numbersToResolve = repository.conversations.value
+            .filter { !it.isGroup && it.deletedAtMs == null }
+            .mapNotNull { it.participants.firstOrNull()?.takeIf(String::isNotBlank) }
+        if (numbersToResolve.isNotEmpty()) {
+            scope.launch {
+                val resolved = resolveContactNamesForNumbers(context, numbersToResolve)
+                val updatedCount = repository.syncContactNamesFromMap(resolved)
+                if (updatedCount > 0) {
+                    ContactPhotoCache.clear()
+                }
+            }
+        }
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 isDefaultSms = DefaultSmsRoleManager.isDefaultSmsApp(context)
+                syncContactsIntoInbox()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -373,6 +391,12 @@ fun InboxScreen(
     val unreadThreadsCount = remember(allConversations) {
         allConversations.count {
             it.deletedAtMs == null && !it.isArchived && it.category != InboxCategory.SPAM && it.unreadCount > 0
+        }
+    }
+
+    LaunchedEffect(allConversations.size) {
+        if (allConversations.isNotEmpty()) {
+            syncContactsIntoInbox()
         }
     }
 

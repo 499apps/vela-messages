@@ -1,0 +1,5 @@
+Contact Name Sync & Save to Phone Contacts:
+- Auto-refreshes contact names & photos from Android Contacts on inbox load, app resume, thread open, and incoming SMS/MMS.
+- Fixed new chats and phone-number-only threads to persist and update contact names in SQLite.
+- Added optional Contact name + Save to Phone Contacts button in New Chat, Contact settings, and thread More menu (opens native Contacts app, zero extra permissions).
+- Raised device contact picker cap from 60 to 500.

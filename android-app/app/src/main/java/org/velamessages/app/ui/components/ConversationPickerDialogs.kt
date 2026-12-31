@@ -43,7 +43,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import org.velamessages.app.platform.contacts.buildSaveToPhoneContactsIntent
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,8 +74,10 @@ fun NewChatContactDialog(
     onStartChat: (participants: List<String>, displayName: String?) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     var query by remember { mutableStateOf("") }
     var groupName by remember { mutableStateOf("") }
+    var singleContactName by remember { mutableStateOf("") }
     val selectedRecipients = remember { mutableStateListOf<SelectedRecipient>() }
 
     val selectedKeys = selectedRecipients.map { it.matchKey }.toSet()
@@ -164,7 +169,10 @@ fun NewChatContactDialog(
                         selectedRecipients.forEach { recipient ->
                             InputChip(
                                 selected = true,
-                                onClick = { selectedRecipients.remove(recipient) },
+                                onClick = {
+                                    selectedRecipients.remove(recipient)
+                                    if (selectedRecipients.size != 1) singleContactName = ""
+                                },
                                 label = {
                                     Text(
                                         text = recipient.chipLabel,
@@ -227,6 +235,61 @@ fun NewChatContactDialog(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { addManualIfValid() })
                 )
+
+                if (selectedRecipients.size == 1 && selectedRecipients.first().displayName.isNullOrBlank()) {
+                    val manualRecipient = selectedRecipients.first()
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = singleContactName,
+                        onValueChange = { singleContactName = it },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("new_chat_contact_name_input"),
+                        label = {
+                            Text(
+                                text = "Contact name (optional)",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Filled.PersonAdd, contentDescription = null)
+                        },
+                        singleLine = true,
+                        keyboardOptions = EnglishTextFormatting.wordsKeyboardOptions,
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = {
+                                val intent = buildSaveToPhoneContactsIntent(
+                                    phoneNumber = manualRecipient.address,
+                                    displayName = singleContactName
+                                )
+                                val launched = runCatching { context.startActivity(intent) }.isSuccess
+                                if (!launched) {
+                                    Toast.makeText(context, "No Contacts app found", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            modifier = Modifier.testTag("new_chat_save_to_phone_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PersonAdd,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Save to Phone Contacts",
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
 
                 if (selectedRecipients.size >= 2) {
                     Spacer(modifier = Modifier.height(10.dp))
@@ -391,6 +454,7 @@ fun NewChatContactDialog(
                                 groupName.trim().ifBlank { null }
                             } else {
                                 finalRecipients.first().displayName?.takeIf { it.isNotBlank() }
+                                    ?: singleContactName.trim().takeIf { it.isNotEmpty() }
                             }
                             onStartChat(participants, resolvedName)
                         },

@@ -12,6 +12,7 @@ import org.velamessages.app.platform.background.OtpAutoDeleteWorker
 import org.velamessages.app.platform.background.ScheduledMessageWorker
 import org.velamessages.app.platform.background.UndoSendController
 import org.velamessages.app.platform.background.UnreadReminderWorker
+import org.velamessages.app.platform.contacts.ContactPhotoCache
 import org.velamessages.app.platform.notifications.VelaNotificationManager
 import org.velamessages.app.platform.rcs.AndroidSipDelegateBridge
 import org.velamessages.app.platform.telephony.MmsDownloadedReceiver
@@ -63,10 +64,13 @@ class VelaApplication : Application() {
             val parts = (listOfNotNull(decoded.fromAddress?.takeIf { it.isNotBlank() }) + decoded.recipients)
                 .distinct()
                 .ifEmpty { listOf(sender) }
+            val resolvedDisplayName = if (parts.size == 1) {
+                ContactPhotoCache.lookupContactNameSync(ctx, sender)
+            } else null
             val msg = repository.onIncomingMms(
                 senderAddress = sender,
                 participants = parts,
-                displayName = null,
+                displayName = resolvedDisplayName,
                 body = decoded.textBody,
                 attachments = attachments,
                 sentAtMs = decoded.dateEpochMs,

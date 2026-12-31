@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.velamessages.app.VelaApplication
 import org.velamessages.app.data.MessageTransport
+import org.velamessages.app.platform.contacts.ContactPhotoCache
 import org.velamessages.app.platform.notifications.VelaNotificationManager
 
 /**
@@ -106,6 +107,7 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                 }.getOrNull()
             }
 
+            val resolvedDisplayName = ContactPhotoCache.lookupContactNameSync(context, sender)
             val result = repo.onIncomingSms(
                 senderAddress = sender,
                 body = body,
@@ -115,7 +117,8 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                 simSlot = simSlot,
                 androidMsgId = insertedId,
                 transport = MessageTransport.SMS,
-                isRead = false
+                isRead = false,
+                displayName = resolvedDisplayName
             )
 
             if (result != null) {

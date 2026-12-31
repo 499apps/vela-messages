@@ -2,6 +2,7 @@ package org.velamessages.app.platform.contacts
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -40,6 +41,38 @@ object ContactPhotoCache {
     fun clear() {
         cache.evictAll()
         missCache.evictAll()
+    }
+
+    /**
+     * Synchronously resolves a phone number's display name via Android's indexed
+     * `ContactsContract.PhoneLookup`. Safely returns `null` when `READ_CONTACTS` is denied.
+     */
+    fun lookupContactNameSync(context: Context, phoneNumber: String): String? {
+        val trimmed = phoneNumber.trim()
+        if (trimmed.isEmpty() || trimmed.any { it.isLetter() }) return null
+        val hasPermission = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPermission) return null
+
+        return runCatching {
+            val lookupUri = Uri.withAppendedPath(
+                ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                Uri.encode(trimmed)
+            )
+            context.contentResolver.query(
+                lookupUri,
+                arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    cursor.getString(0)?.trim()?.takeIf { it.isNotEmpty() }
+                } else null
+            }
+        }.getOrNull()
     }
 
     internal fun loadPhotoSync(context: Context, phoneNumber: String): ImageBitmap? {
@@ -116,13 +149,95 @@ fun rememberContactPhoto(phoneNumber: String?): ImageBitmap? {
 }
 
 /**
+ * Builds an Android `ACTION_INSERT` intent that opens the native Contacts app editor
+ * pre-filled with [phoneNumber] and optional [displayName]. Requires no `WRITE_CONTACTS`
+ * permission and lets the user choose the target account (Google, SIM, or Device).
+ */
+fun buildSaveToPhoneContactsIntent(phoneNumber: String, displayName: String? = null): Intent {
+    return Intent(ContactsContract.Intents.Insert.ACTION).apply {
+        type = ContactsContract.RawContacts.CONTENT_TYPE
+        putExtra(ContactsContract.Intents.Insert.PHONE, phoneNumber.trim())
+        val cleanName = displayName?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanName != null) {
+            putExtra(ContactsContract.Intents.Insert.NAME, cleanName)
+        }
+    }
+}
+
+/**
+ * Resolves contact display names for [phoneNumbers], keyed by [canonicalPhoneMatchKey].
+ * Checks `PhoneLookup` first, then falls back to scanning `CommonDataKinds.Phone` for any
+ * remaining canonical keys so differently formatted numbers always match.
+ */
+suspend fun resolveContactNamesForNumbers(
+    context: Context,
+    phoneNumbers: Collection<String>
+): Map<String, String> = withContext(Dispatchers.IO) {
+    if (phoneNumbers.isEmpty()) return@withContext emptyMap()
+    val hasPermission = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.READ_CONTACTS
+    ) == PackageManager.PERMISSION_GRANTED
+    if (!hasPermission) return@withContext emptyMap()
+
+    val targetsByKey = LinkedHashMap<String, String>()
+    for (raw in phoneNumbers) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.any { it.isLetter() }) continue
+        val key = canonicalPhoneMatchKey(trimmed)
+        if (key.isNotEmpty()) {
+            targetsByKey.putIfAbsent(key, trimmed)
+        }
+    }
+    if (targetsByKey.isEmpty()) return@withContext emptyMap()
+
+    val resolved = LinkedHashMap<String, String>()
+    for ((key, rawNumber) in targetsByKey) {
+        val name = ContactPhotoCache.lookupContactNameSync(context, rawNumber)
+        if (!name.isNullOrBlank()) {
+            resolved[key] = name
+        }
+    }
+
+    val unresolvedKeys = targetsByKey.keys - resolved.keys
+    if (unresolvedKeys.isNotEmpty()) {
+        runCatching {
+            context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER
+                ),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                val numberIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                while (cursor.moveToNext() && resolved.size < targetsByKey.size) {
+                    val number = (if (numberIdx >= 0) cursor.getString(numberIdx) else null)?.trim().orEmpty()
+                    if (number.isEmpty()) continue
+                    val key = canonicalPhoneMatchKey(number)
+                    if (key !in unresolvedKeys || key in resolved) continue
+                    val name = (if (nameIdx >= 0) cursor.getString(nameIdx) else null)?.trim()
+                        ?.takeIf { it.isNotEmpty() } ?: continue
+                    resolved[key] = name
+                }
+            }
+        }
+    }
+
+    resolved
+}
+
+/**
  * Queries device contacts with phone numbers, deduplicated by [canonicalPhoneMatchKey].
  * Safely returns an empty list when `READ_CONTACTS` permission is denied.
  */
 suspend fun queryDeviceContacts(
     context: Context,
     query: String = "",
-    limit: Int = 60
+    limit: Int = 500
 ): List<DeviceContact> = withContext(Dispatchers.IO) {
     if (limit <= 0) return@withContext emptyList()
     val hasPermission = ContextCompat.checkSelfPermission(
