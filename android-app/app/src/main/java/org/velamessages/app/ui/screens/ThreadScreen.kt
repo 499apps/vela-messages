@@ -47,8 +47,10 @@ import androidx.compose.foundation.content.consume
 import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -58,11 +60,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -161,6 +165,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -803,10 +808,33 @@ fun ThreadScreen(
         VelaNotificationManager.cancelConversationNotifications(context, conversationId)
     }
 
+    val loadEarlierHeaderOffset = if (remainingEarlierCount > 0 && !newestFirst) 1 else 0
+    val latestMessageListIndex = if (displayGroups.isEmpty()) 0
+        else if (newestFirst) 0
+        else displayGroups.lastIndex + loadEarlierHeaderOffset
+    var composerFocused by remember(conversationId) { mutableStateOf(false) }
+
+    suspend fun scrollToLatestMessage(animated: Boolean) {
+        if (displayGroups.isEmpty() || activeThreadBucket != IndexBucket.CHATS) return
+        val targetIdx = latestMessageListIndex
+        if (animated) {
+            listState.animateScrollToItem(targetIdx)
+            if (!newestFirst && listState.canScrollForward) {
+                val extra = listState.layoutInfo.viewportSize.height.toFloat().coerceAtLeast(1000f)
+                listState.animateScrollBy(extra)
+            }
+        } else {
+            listState.scrollToItem(targetIdx)
+            if (!newestFirst && listState.canScrollForward) {
+                val extra = listState.layoutInfo.viewportSize.height.toFloat().coerceAtLeast(1000f)
+                listState.scrollBy(extra)
+            }
+        }
+    }
+
     LaunchedEffect(conversationId, newestFirst, displayGroups.isEmpty()) {
         if (displayGroups.isNotEmpty()) {
-            val targetIdx = if (newestFirst) 0 else displayGroups.lastIndex
-            listState.scrollToItem(targetIdx)
+            scrollToLatestMessage(animated = false)
         }
     }
 
@@ -817,15 +845,54 @@ fun ThreadScreen(
     }
     LaunchedEffect(newestMsgId, newestFirst) {
         if (newestMsgId != null && displayGroups.isNotEmpty()) {
+            val latestMsgIsOutgoing = (if (newestFirst) displayGroups.firstOrNull() else displayGroups.lastOrNull())
+                ?.primaryMessage?.direction == MessageDirection.OUTGOING
             if (newestFirst) {
-                if (listState.firstVisibleItemIndex <= 2) {
-                    listState.animateScrollToItem(0)
+                if (latestMsgIsOutgoing || listState.firstVisibleItemIndex <= 2) {
+                    scrollToLatestMessage(animated = true)
                 }
             } else {
                 val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                if (lastVisible >= displayGroups.lastIndex - 3) {
-                    listState.animateScrollToItem(displayGroups.lastIndex)
+                if (latestMsgIsOutgoing || lastVisible >= latestMessageListIndex - 3) {
+                    scrollToLatestMessage(animated = true)
                 }
+            }
+        }
+    }
+
+    LaunchedEffect(composerFocused) {
+        if (composerFocused) {
+            scrollToLatestMessage(animated = true)
+        }
+    }
+
+    val densityForIme = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(densityForIme)
+    var lastImeBottomPx by remember(conversationId) { mutableIntStateOf(0) }
+    LaunchedEffect(imeBottomPx) {
+        val grew = imeBottomPx > lastImeBottomPx
+        lastImeBottomPx = imeBottomPx
+        if (grew && composerFocused) {
+            scrollToLatestMessage(animated = false)
+        }
+    }
+
+    val currentDraftText = draftState.text.toString()
+    var lastObservedDraft by remember(conversationId) {
+        mutableStateOf(conversation?.draftText.orEmpty())
+    }
+    LaunchedEffect(currentDraftText) {
+        val changed = currentDraftText != lastObservedDraft
+        lastObservedDraft = currentDraftText
+        if (changed && currentDraftText.isNotEmpty()) {
+            val isLatestVisible = if (newestFirst) {
+                listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+            } else {
+                val lastVis = listState.layoutInfo.visibleItemsInfo.lastOrNull()
+                lastVis != null && lastVis.index >= latestMessageListIndex && !listState.canScrollForward
+            }
+            if (!isLatestVisible) {
+                scrollToLatestMessage(animated = true)
             }
         }
     }
@@ -833,12 +900,12 @@ fun ThreadScreen(
     val showScrollToTop by remember(displayGroups.size) {
         derivedStateOf { displayGroups.size > 4 && listState.firstVisibleItemIndex >= 2 }
     }
-    val showScrollToBottom by remember(newestFirst, displayGroups.size) {
+    val showScrollToBottom by remember(newestFirst, displayGroups.size, latestMessageListIndex) {
         derivedStateOf {
             if (newestFirst || displayGroups.isEmpty()) false
             else {
                 val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                lastVisible < displayGroups.lastIndex - 1
+                lastVisible < latestMessageListIndex - 1
             }
         }
     }
@@ -1506,6 +1573,7 @@ fun ThreadScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("composer_text_field")
+                                        .onFocusChanged { composerFocused = it.isFocused }
                                         .contentReceiver(receiveRichContentListener)
                                 )
                             }
@@ -2836,7 +2904,7 @@ fun ThreadScreen(
                 SmallFloatingActionButton(
                     onClick = {
                         if (displayGroups.isNotEmpty()) {
-                            scope.launch { listState.animateScrollToItem(displayGroups.lastIndex) }
+                            scope.launch { scrollToLatestMessage(animated = true) }
                         }
                     }
                 ) {

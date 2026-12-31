@@ -1,0 +1,4 @@
+Auto-Scroll to Latest Message When Replying:
+- Automatically scrolls the conversation to the newest message whenever you tap the reply box, open the keyboard, or start typing.
+- Works in both chronological (bottom) and newest-first (top) sort modes, and correctly handles long threads with the "Load earlier messages" header.
+- Outgoing messages now always scroll into view cleanly.
