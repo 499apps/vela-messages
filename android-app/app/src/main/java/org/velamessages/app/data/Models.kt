@@ -482,7 +482,7 @@ data class AppSettings(
     val otpCopyAutoMarkRead: Boolean = true,
     val sendFallbackReactions: Boolean = true,
     val screenEffectsEnabled: Boolean = true,
-    val richLinkPreviewsEnabled: Boolean = false,
+    val richLinkPreviewsEnabled: Boolean = true,
     val cloudBackupSchedule: CloudBackupSchedule = CloudBackupSchedule.OFF,
     val cloudBackupRetentionCount: Int = 5,
     val initialHistoryImportCompleted: Boolean = false,

@@ -1,0 +1,4 @@
+Rich Google Maps Link Previews & Photos:
+- Google Maps links in the horizontal carousel now resolve and show the real location name, street address/city, and associated place photo (supports maps.app.goo.gl short links and full google.com/maps/place URLs).
+- Rich Link Previews are now enabled by default for outgoing and non-spam chats (toggleable in Settings, always disabled for spam).
+- Larger crisp 118dp hero photo framing inside link carousel cards.

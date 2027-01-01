@@ -48,11 +48,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.velamessages.app.data.LinkMetadataFetcher
 import org.velamessages.app.data.RichLinkPreview
+import org.velamessages.app.data.extractGoogleMapsUrlDetails
+import org.velamessages.app.data.isGoogleMapsUrl
 import java.net.URI
 
 private data class LinkCardPresentation(
     val host: String,
     val fallbackTitle: String,
+    val fallbackSubtitle: String?,
+    val isMaps: Boolean,
     val icon: ImageVector,
     val accentColors: List<Color>
 )
@@ -63,27 +67,33 @@ private fun linkPresentationFor(url: String): LinkCardPresentation {
         .getOrNull()
         ?.takeIf { it.isNotBlank() }
         ?: trimmed
+    val isMaps = isGoogleMapsUrl(trimmed) || host.contains("maps.apple.") || host.contains("waze.com")
     return when {
-        host.contains("maps.app.goo.gl") ||
-            host.contains("maps.google.") ||
-            host.contains("goo.gl") && trimmed.contains("maps") ||
-            host.contains("maps.apple.") ||
-            host.contains("waze.com") -> LinkCardPresentation(
-            host = host,
-            fallbackTitle = "Google Maps Location",
-            icon = Icons.Default.Place,
-            accentColors = listOf(Color(0xFF0F766E), Color(0xFF0369A1))
-        )
+        isMaps -> {
+            val details = extractGoogleMapsUrlDetails(trimmed)
+            LinkCardPresentation(
+                host = if (isGoogleMapsUrl(trimmed)) "Google Maps" else host,
+                fallbackTitle = details.placeName ?: details.address ?: "Google Maps Location",
+                fallbackSubtitle = if (details.placeName != null) details.address else null,
+                isMaps = true,
+                icon = Icons.Default.Place,
+                accentColors = listOf(Color(0xFF0F766E), Color(0xFF0369A1))
+            )
+        }
         host.contains("youtube.com") || host.contains("youtu.be") || host.contains("vimeo.com") ->
             LinkCardPresentation(
                 host = host,
                 fallbackTitle = "YouTube Video",
+                fallbackSubtitle = null,
+                isMaps = false,
                 icon = Icons.Default.PlayCircle,
                 accentColors = listOf(Color(0xFF991B1B), Color(0xFF7F1D1D))
             )
         else -> LinkCardPresentation(
             host = host,
             fallbackTitle = host.substringBefore('.').replaceFirstChar { it.uppercase() }.ifBlank { host },
+            fallbackSubtitle = null,
+            isMaps = false,
             icon = Icons.Default.Language,
             accentColors = listOf(Color(0xFF1E3A5F), Color(0xFF0C4A6E))
         )
@@ -111,7 +121,7 @@ fun BubbleLinkPreviewCarousel(
 
     val rowState = rememberLazyListState()
     val isSingle = cleanUrls.size == 1
-    val cardWidth = if (isSingle) 268.dp else 232.dp
+    val cardWidth = if (isSingle) 272.dp else 242.dp
 
     LazyRow(
         state = rowState,
@@ -134,14 +144,17 @@ fun BubbleLinkPreviewCarousel(
             var richPreview by remember(url, allowRemotePreview) {
                 mutableStateOf<RichLinkPreview?>(null)
             }
-            var heroBitmap by remember(richPreview?.imageUrl, allowRemotePreview) {
+            var heroBitmap by remember(url, allowRemotePreview) {
                 mutableStateOf<ImageBitmap?>(null)
             }
+            var isLoadingMeta by remember(url, allowRemotePreview) { mutableStateOf(false) }
 
             LaunchedEffect(url, allowRemotePreview) {
                 if (allowRemotePreview) {
+                    isLoadingMeta = true
                     val fetched = LinkMetadataFetcher.fetchIfEnabled(url, true)
                     richPreview = fetched
+                    isLoadingMeta = false
                     val imgUrl = fetched?.imageUrl
                     if (!imgUrl.isNullOrBlank()) {
                         heroBitmap = LinkMetadataFetcher.fetchPreviewImageBitmap(imgUrl)
@@ -165,13 +178,15 @@ fun BubbleLinkPreviewCarousel(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(84.dp)
+                                .height(118.dp)
                         ) {
                             Image(
                                 bitmap = bmp,
                                 contentDescription = richPreview?.title ?: presentation.fallbackTitle,
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("link_preview_hero_image_${messageId}_$index")
                             )
                             Box(
                                 modifier = Modifier
@@ -193,14 +208,25 @@ fun BubbleLinkPreviewCarousel(
                                     .align(Alignment.BottomStart)
                                     .padding(8.dp)
                             ) {
-                                Text(
-                                    text = richPreview?.siteName?.takeIf { it.isNotBlank() } ?: presentation.host,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
+                                ) {
+                                    Icon(
+                                        imageVector = presentation.icon,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = richPreview?.siteName?.takeIf { it.isNotBlank() } ?: presentation.host,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                             if (!isSingle) {
                                 Surface(
@@ -275,7 +301,9 @@ fun BubbleLinkPreviewCarousel(
                     ) {
                         val title = richPreview?.title?.takeIf { it.isNotBlank() } ?: presentation.fallbackTitle
                         val subtitle = richPreview?.description?.takeIf { it.isNotBlank() }
-                            ?: url.trim().removePrefix("https://").removePrefix("http://")
+                            ?: presentation.fallbackSubtitle
+                            ?: if (isLoadingMeta && presentation.isMaps) "Loading place details…"
+                            else url.trim().removePrefix("https://").removePrefix("http://")
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -284,12 +312,14 @@ fun BubbleLinkPreviewCarousel(
                         ) {
                             Text(
                                 text = title,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("link_preview_title_${messageId}_$index")
                             )
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.OpenInNew,
@@ -302,8 +332,9 @@ fun BubbleLinkPreviewCarousel(
                             text = subtitle,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("link_preview_subtitle_${messageId}_$index")
                         )
                     }
                 }

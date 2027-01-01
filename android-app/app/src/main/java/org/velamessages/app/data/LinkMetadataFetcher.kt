@@ -2,6 +2,7 @@ package org.velamessages.app.data
 
 import android.graphics.BitmapFactory
 import android.util.LruCache
+import androidx.annotation.VisibleForTesting
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.clickable
@@ -34,7 +35,13 @@ import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URI
 import java.net.URL
+import java.net.URLDecoder
 import java.nio.charset.Charset
+
+data class GoogleMapsPlaceDetails(
+    val placeName: String?,
+    val address: String?
+)
 
 data class RichLinkPreview(
     val url: String,
@@ -50,15 +57,70 @@ private val TITLE_TAG_REGEX = Regex("<title\\b[^>]*>(.*?)</title>", setOf(RegexO
 private val HTML_ENTITY_REGEX = Regex("&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);")
 private val COLLAPSE_WS_REGEX = Regex("\\s+")
 private val CHARSET_REGEX = Regex("charset=([\\w-]+)", RegexOption.IGNORE_CASE)
+private val MAPS_PLACE_SEGMENT_REGEX = Regex("/maps/place/([^/?#]+)", RegexOption.IGNORE_CASE)
+private val MAPS_QUERY_PARAM_REGEX = Regex("[?&](?:q|query)=([^&#]+)", RegexOption.IGNORE_CASE)
+private val MAPS_COORDS_ONLY_REGEX = Regex("^-?\\d+(?:\\.\\d+)?\\s*,\\s*-?\\d+(?:\\.\\d+)?$")
+
+fun isGoogleMapsUrl(url: String): Boolean {
+    val clean = url.trim().lowercase()
+    val host = runCatching { URI(clean).host?.removePrefix("www.") }.getOrNull().orEmpty()
+    if (host == "maps.app.goo.gl" || host.startsWith("maps.google.")) return true
+    if (host == "goo.gl" && clean.contains("/maps")) return true
+    if ((host == "google.com" || host.startsWith("google.") || host.contains(".google.")) &&
+        clean.contains("/maps")
+    ) return true
+    return false
+}
 
 /**
- * Parses OpenGraph (`og:title`, `og:description`, `og:site_name`) and `<title>` metadata from [html].
- * Rejects non-HTTPS URLs and returns `null` when no meaningful title or description is found.
+ * Extracts best-effort place name and street address from a full Google Maps URL
+ * (e.g., `/maps/place/Poppi's+Frozen+Yogurt,+3412+Bengal+Blvd,...` or `?q=672+Geary+St+SF`).
  */
-fun parseOpenGraphMeta(url: String, html: String): RichLinkPreview? {
+fun extractGoogleMapsUrlDetails(url: String): GoogleMapsPlaceDetails {
+    val trimmed = url.trim()
+    val placeMatch = MAPS_PLACE_SEGMENT_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
+    if (!placeMatch.isNullOrBlank()) {
+        val decoded = runCatching { URLDecoder.decode(placeMatch, Charsets.UTF_8.name()) }
+            .getOrDefault(placeMatch.replace('+', ' '))
+            .trim()
+        if (decoded.isNotEmpty()) {
+            val commaIdx = decoded.indexOf(',')
+            return if (commaIdx > 0) {
+                GoogleMapsPlaceDetails(
+                    placeName = decoded.substring(0, commaIdx).trim().takeIf { it.isNotEmpty() },
+                    address = decoded.substring(commaIdx + 1).trim().takeIf { it.isNotEmpty() }
+                )
+            } else {
+                GoogleMapsPlaceDetails(
+                    placeName = decoded.takeIf { !MAPS_COORDS_ONLY_REGEX.matches(it) },
+                    address = decoded.takeIf { MAPS_COORDS_ONLY_REGEX.matches(it) }
+                )
+            }
+        }
+    }
+
+    val queryMatch = MAPS_QUERY_PARAM_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
+    if (!queryMatch.isNullOrBlank()) {
+        val decoded = runCatching { URLDecoder.decode(queryMatch, Charsets.UTF_8.name()) }
+            .getOrDefault(queryMatch.replace('+', ' '))
+            .trim()
+        if (decoded.isNotEmpty()) {
+            return GoogleMapsPlaceDetails(placeName = null, address = decoded)
+        }
+    }
+    return GoogleMapsPlaceDetails(placeName = null, address = null)
+}
+
+/**
+ * Parses OpenGraph (`og:title`, `og:description`, `og:site_name`, `og:image`) and `<title>` metadata from [html].
+ * For Google Maps URLs, extracts place name, street address/city, and real place photo while stripping
+ * generic Google Maps boilerplate. Rejects non-HTTPS URLs (unless loopback test override is enabled).
+ */
+fun parseOpenGraphMeta(url: String, html: String, forceMaps: Boolean = false): RichLinkPreview? {
     val cleanUrl = url.trim()
-    if (!isHttpsUrl(cleanUrl)) return null
-    if (html.isBlank()) return null
+    if (!isAllowedPreviewUrl(cleanUrl)) return null
+    val isMaps = forceMaps || isGoogleMapsUrl(cleanUrl)
+    val urlDetails = if (isMaps) extractGoogleMapsUrlDetails(cleanUrl) else GoogleMapsPlaceDetails(null, null)
 
     var ogTitle: String? = null
     var twitterTitle: String? = null
@@ -69,41 +131,75 @@ fun parseOpenGraphMeta(url: String, html: String): RichLinkPreview? {
     var ogImage: String? = null
     var twitterImage: String? = null
 
-    for (match in META_TAG_REGEX.findAll(html)) {
-        val attrs = HashMap<String, String>(4)
-        for (attr in META_ATTR_REGEX.findAll(match.groupValues[1])) {
-            val key = attr.groupValues[1].lowercase()
-            val value = attr.groupValues[2].ifEmpty { attr.groupValues[3] }.ifEmpty { attr.groupValues[4] }
-            attrs[key] = value
-        }
-        val content = attrs["content"]?.let(::cleanMetaText)?.takeIf { it.isNotEmpty() } ?: continue
-        val prop = (attrs["property"] ?: attrs["name"])?.lowercase() ?: continue
-        when (prop) {
-            "og:title" -> if (ogTitle == null) ogTitle = content
-            "twitter:title" -> if (twitterTitle == null) twitterTitle = content
-            "og:description" -> if (ogDescription == null) ogDescription = content
-            "twitter:description" -> if (twitterDescription == null) twitterDescription = content
-            "description" -> if (metaDescription == null) metaDescription = content
-            "og:site_name" -> if (ogSiteName == null) ogSiteName = content
-            "og:image", "og:image:secure_url" -> if (ogImage == null) ogImage = content
-            "twitter:image", "twitter:image:src" -> if (twitterImage == null) twitterImage = content
+    if (html.isNotBlank()) {
+        for (match in META_TAG_REGEX.findAll(html)) {
+            val attrs = HashMap<String, String>(4)
+            for (attr in META_ATTR_REGEX.findAll(match.groupValues[1])) {
+                val key = attr.groupValues[1].lowercase()
+                val value = attr.groupValues[2].ifEmpty { attr.groupValues[3] }.ifEmpty { attr.groupValues[4] }
+                attrs[key] = value
+            }
+            val content = attrs["content"]?.let(::cleanMetaText)?.takeIf { it.isNotEmpty() } ?: continue
+            val prop = (attrs["property"] ?: attrs["name"])?.lowercase() ?: continue
+            when (prop) {
+                "og:title" -> if (ogTitle == null) ogTitle = content
+                "twitter:title" -> if (twitterTitle == null) twitterTitle = content
+                "og:description" -> if (ogDescription == null) ogDescription = content
+                "twitter:description" -> if (twitterDescription == null) twitterDescription = content
+                "description" -> if (metaDescription == null) metaDescription = content
+                "og:site_name" -> if (ogSiteName == null) ogSiteName = content
+                "og:image", "og:image:secure_url" -> if (ogImage == null) ogImage = content
+                "twitter:image", "twitter:image:src" -> if (twitterImage == null) twitterImage = content
+            }
         }
     }
 
-    val htmlTitle = TITLE_TAG_REGEX.find(html)
-        ?.groupValues
-        ?.getOrNull(1)
-        ?.let(::cleanMetaText)
-        ?.takeIf { it.isNotEmpty() }
+    val htmlTitle = if (html.isNotBlank()) {
+        TITLE_TAG_REGEX.find(html)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.let(::cleanMetaText)
+            ?.takeIf { it.isNotEmpty() }
+    } else null
 
-    val resolvedTitle = (ogTitle ?: twitterTitle ?: htmlTitle)?.take(160)
-    val resolvedDescription = (ogDescription ?: twitterDescription ?: metaDescription)?.take(280)
-    val resolvedSiteName = ogSiteName?.take(80)
+    val rawTitle = ogTitle ?: twitterTitle ?: htmlTitle
+    val rawDesc = ogDescription ?: twitterDescription ?: metaDescription
+
     val resolvedImageUrl = (ogImage ?: twitterImage)?.let { rawImg ->
         val abs = runCatching { URI(cleanUrl).resolve(rawImg).toString() }.getOrNull() ?: return@let null
         val pathOnly = abs.lowercase().substringBefore('?').substringBefore('#')
-        if (isHttpsUrl(abs) && !pathOnly.endsWith(".svg") && !pathOnly.endsWith(".ico")) abs else null
+        if (!isAllowedPreviewUrl(abs)) return@let null
+        if (pathOnly.endsWith(".svg") || pathOnly.endsWith(".ico")) return@let null
+        if (isMaps && pathOnly.endsWith("maps_512dp.png")) return@let null
+        abs
     }
+
+    if (isMaps) {
+        val cleanOgTitle = rawTitle?.takeUnless { it.equals("Google Maps", ignoreCase = true) }
+        val cleanOgDesc = rawDesc?.takeUnless {
+            it.contains("Find local businesses, view maps", ignoreCase = true)
+        }
+        val ogPlaceName = cleanOgTitle?.substringBefore(" · ")?.trim()?.takeIf { it.isNotEmpty() }
+        val ogArea = if (cleanOgTitle != null && cleanOgTitle.contains(" · ")) {
+            cleanOgTitle.substringAfter(" · ").trim().takeIf { it.isNotEmpty() }
+        } else null
+
+        val finalTitle = (ogPlaceName ?: urlDetails.placeName ?: urlDetails.address)?.take(160)
+        val finalDesc = (urlDetails.address ?: cleanOgDesc ?: ogArea)?.take(280)
+        if (finalTitle == null && finalDesc == null && resolvedImageUrl == null) return null
+
+        return RichLinkPreview(
+            url = cleanUrl,
+            title = finalTitle,
+            description = if (finalDesc.equals(finalTitle, ignoreCase = true)) null else finalDesc,
+            siteName = "Google Maps",
+            imageUrl = resolvedImageUrl
+        )
+    }
+
+    val resolvedTitle = rawTitle?.take(160)
+    val resolvedDescription = rawDesc?.take(280)
+    val resolvedSiteName = ogSiteName?.take(80)
 
     if (resolvedTitle == null && resolvedDescription == null && resolvedImageUrl == null) return null
 
@@ -114,6 +210,14 @@ fun parseOpenGraphMeta(url: String, html: String): RichLinkPreview? {
         siteName = resolvedSiteName,
         imageUrl = resolvedImageUrl
     )
+}
+
+private fun isAllowedPreviewUrl(raw: String): Boolean {
+    if (isHttpsUrl(raw)) return true
+    if (LinkMetadataFetcher.allowLoopbackForTest && raw.startsWith("http://127.0.0.1", ignoreCase = true)) {
+        return true
+    }
+    return false
 }
 
 private fun isHttpsUrl(raw: String): Boolean {
@@ -153,16 +257,33 @@ private fun unescapeHtmlEntities(input: String): String =
 
 object LinkMetadataFetcher {
 
-    private const val CONNECT_TIMEOUT_MS = 4_000
-    private const val READ_TIMEOUT_MS = 4_000
+    private const val CONNECT_TIMEOUT_MS = 5_000
+    private const val READ_TIMEOUT_MS = 6_000
     private const val MAX_HTML_BYTES = 64 * 1024
-    private const val MAX_IMAGE_BYTES = 1536 * 1024
-    private const val MAX_IMAGE_DIM_PX = 480
-    private const val MAX_REDIRECT_HOPS = 3
+    private const val MAX_IMAGE_BYTES = 2560 * 1024
+    private const val MAX_IMAGE_DIM_PX = 640
+    private const val MAX_REDIRECT_HOPS = 5
+    private const val PREVIEW_USER_AGENT = "VelaMessages/1.2 (compatible; Twitterbot/1.0)"
 
     private val cacheLock = Any()
     private val cache = LruCache<String, RichLinkPreview>(64)
-    private val imageCache = LruCache<String, ImageBitmap>(16)
+    private val imageCache = LruCache<String, ImageBitmap>(24)
+
+    @VisibleForTesting
+    internal var allowLoopbackForTest: Boolean = false
+
+    @VisibleForTesting
+    internal var urlOverrideForTest: ((String) -> String)? = null
+
+    @VisibleForTesting
+    internal fun resetForTest() {
+        allowLoopbackForTest = false
+        urlOverrideForTest = null
+        synchronized(cacheLock) {
+            cache.evictAll()
+            imageCache.evictAll()
+        }
+    }
 
     /** Returns true if [addr] is private, loopback, link-local, multicast, CGNAT, or IPv6 ULA (SSRF blocked). */
     fun isBlockedAddress(addr: InetAddress): Boolean {
@@ -217,18 +338,19 @@ object LinkMetadataFetcher {
     suspend fun fetchIfEnabled(url: String, enabled: Boolean): RichLinkPreview? {
         if (!enabled) return null
         val cleanUrl = url.trim()
-        if (!isHttpsUrl(cleanUrl)) return null
+        val initialUrl = urlOverrideForTest?.invoke(cleanUrl) ?: cleanUrl
+        if (!isAllowedPreviewUrl(initialUrl)) return null
 
         synchronized(cacheLock) {
             cache.get(cleanUrl)?.let { return it }
         }
 
         return withContext(Dispatchers.IO) {
-            var currentUrl = cleanUrl
+            var currentUrl = initialUrl
             var connection: HttpURLConnection? = null
             try {
                 for (hop in 0..MAX_REDIRECT_HOPS) {
-                    if (!isSafePublicHttpsUrl(currentUrl)) return@withContext null
+                    if (!allowLoopbackForTest && !isSafePublicHttpsUrl(currentUrl)) return@withContext null
 
                     connection?.disconnect()
                     connection = (URL(currentUrl).openConnection() as? HttpURLConnection) ?: return@withContext null
@@ -238,7 +360,7 @@ object LinkMetadataFetcher {
                     connection.useCaches = false
                     connection.setRequestProperty("Accept", "text/html,application/xhtml+xml")
                     connection.setRequestProperty("Accept-Encoding", "identity")
-                    connection.setRequestProperty("User-Agent", "VelaMessages/1.2 LinkPreview")
+                    connection.setRequestProperty("User-Agent", PREVIEW_USER_AGENT)
                     connection.connect()
 
                     val status = connection.responseCode
@@ -247,12 +369,18 @@ object LinkMetadataFetcher {
                         if (location.isEmpty() || hop == MAX_REDIRECT_HOPS) return@withContext null
                         val nextUrl = runCatching { URI(currentUrl).resolve(location).toString() }.getOrNull()
                             ?: return@withContext null
-                        if (!isHttpsUrl(nextUrl)) return@withContext null
+                        if (!isAllowedPreviewUrl(nextUrl)) return@withContext null
                         currentUrl = nextUrl
                         continue
                     }
 
-                    if (status !in 200..299) return@withContext null
+                    if (status !in 200..299) {
+                        return@withContext if (isGoogleMapsUrl(currentUrl)) {
+                            parseOpenGraphMeta(currentUrl, "")?.also { fallback ->
+                                synchronized(cacheLock) { cache.put(cleanUrl, fallback) }
+                            }
+                        } else null
+                    }
 
                     val contentType = connection.contentType.orEmpty()
                     if (contentType.isNotEmpty() &&
@@ -280,7 +408,9 @@ object LinkMetadataFetcher {
                     }
 
                     val html = bodyBytes.toString(charset.name())
-                    val preview = parseOpenGraphMeta(cleanUrl, html)
+                    val isMapsLink = isGoogleMapsUrl(cleanUrl) || isGoogleMapsUrl(currentUrl)
+                    val preview = parseOpenGraphMeta(currentUrl, html, forceMaps = isMapsLink)
+                        ?: if (isMapsLink) parseOpenGraphMeta(currentUrl, "", forceMaps = true) else null
                     if (preview != null) {
                         synchronized(cacheLock) {
                             cache.put(cleanUrl, preview)
@@ -290,7 +420,12 @@ object LinkMetadataFetcher {
                 }
                 null
             } catch (_: Throwable) {
-                null
+                val isMapsLink = isGoogleMapsUrl(cleanUrl) || isGoogleMapsUrl(currentUrl)
+                if (isMapsLink) {
+                    parseOpenGraphMeta(currentUrl, "", forceMaps = true)?.also { fallback ->
+                        synchronized(cacheLock) { cache.put(cleanUrl, fallback) }
+                    }
+                } else null
             } finally {
                 runCatching { connection?.disconnect() }
             }
@@ -298,21 +433,22 @@ object LinkMetadataFetcher {
     }
 
     /**
-     * Fetches and downscales an optional HTTPS `og:image` hero thumbnail into an in-memory LRU cache.
-     * Enforces HTTPS-only, public-IP SSRF checks on every redirect hop, 1.5 MB cap, and <= 480px decode.
+     * Fetches and downscales an optional HTTPS `og:image` / Google Maps place photo into an in-memory LRU cache.
+     * Enforces HTTPS-only, public-IP SSRF checks on every redirect hop, 2.5 MB cap, and <= 640px decode.
      */
     suspend fun fetchPreviewImageBitmap(imageUrl: String): ImageBitmap? {
         val cleanUrl = imageUrl.trim()
-        if (!isHttpsUrl(cleanUrl)) return null
+        val initialUrl = urlOverrideForTest?.invoke(cleanUrl) ?: cleanUrl
+        if (!isAllowedPreviewUrl(initialUrl)) return null
         synchronized(cacheLock) {
             imageCache.get(cleanUrl)?.let { return it }
         }
         return withContext(Dispatchers.IO) {
-            var currentUrl = cleanUrl
+            var currentUrl = initialUrl
             var connection: HttpURLConnection? = null
             try {
                 for (hop in 0..MAX_REDIRECT_HOPS) {
-                    if (!isSafePublicHttpsUrl(currentUrl)) return@withContext null
+                    if (!allowLoopbackForTest && !isSafePublicHttpsUrl(currentUrl)) return@withContext null
                     connection?.disconnect()
                     connection = (URL(currentUrl).openConnection() as? HttpURLConnection) ?: return@withContext null
                     connection.instanceFollowRedirects = false
@@ -320,7 +456,7 @@ object LinkMetadataFetcher {
                     connection.readTimeout = READ_TIMEOUT_MS
                     connection.useCaches = false
                     connection.setRequestProperty("Accept", "image/webp,image/jpeg,image/png,image/*")
-                    connection.setRequestProperty("User-Agent", "VelaMessages/1.2 LinkPreview")
+                    connection.setRequestProperty("User-Agent", PREVIEW_USER_AGENT)
                     connection.connect()
 
                     val status = connection.responseCode
@@ -329,7 +465,7 @@ object LinkMetadataFetcher {
                         if (location.isEmpty() || hop == MAX_REDIRECT_HOPS) return@withContext null
                         val nextUrl = runCatching { URI(currentUrl).resolve(location).toString() }.getOrNull()
                             ?: return@withContext null
-                        if (!isHttpsUrl(nextUrl)) return@withContext null
+                        if (!isAllowedPreviewUrl(nextUrl)) return@withContext null
                         currentUrl = nextUrl
                         continue
                     }

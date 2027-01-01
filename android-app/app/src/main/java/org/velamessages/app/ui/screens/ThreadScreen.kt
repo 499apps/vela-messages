@@ -2746,8 +2746,7 @@ fun ThreadScreen(
                     // Horizontal swipeable link preview carousel under message bubble (like images/videos)
                     if (messageLinkUrls.isNotEmpty()) {
                         val allowRemoteRichPreview = settings.richLinkPreviewsEnabled &&
-                            !conversation?.displayName.isNullOrBlank() &&
-                            conversation?.category != org.velamessages.app.data.InboxCategory.SPAM
+                            (isOut || conversation?.category != org.velamessages.app.data.InboxCategory.SPAM)
                         BubbleLinkPreviewCarousel(
                             messageId = msg.id,
                             urls = messageLinkUrls,

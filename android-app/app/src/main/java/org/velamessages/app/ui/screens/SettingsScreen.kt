@@ -341,8 +341,8 @@ fun SettingsScreen(
                         modifier = Modifier.testTag("settings_toggle_screen_effects")
                     )
                     ToggleRow(
-                        label = "Rich Link Previews (Opt-In)",
-                        subtitle = "Fetches HTTPS title & summary inside chat bubbles when enabled",
+                        label = "Rich Link Previews",
+                        subtitle = "Loads page titles, Google Maps place names & photos in the link carousel (disabled for spam)",
                         checked = settings.richLinkPreviewsEnabled,
                         onToggle = { repository.updateSettings { s -> s.copy(richLinkPreviewsEnabled = it) } },
                         modifier = Modifier.testTag("settings_toggle_rich_links")

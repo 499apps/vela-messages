@@ -2401,7 +2401,7 @@ class VelaRepository(
             otpCopyAutoMarkRead = p.getBoolean("otp_copy_auto_mark_read", true),
             sendFallbackReactions = p.getBoolean("send_fallback_reactions", true),
             screenEffectsEnabled = p.getBoolean("screen_effects_enabled", true),
-            richLinkPreviewsEnabled = p.getBoolean("rich_link_previews_enabled", false),
+            richLinkPreviewsEnabled = p.getBoolean("rich_link_previews_enabled", true),
             cloudBackupSchedule = runCatching {
                 CloudBackupSchedule.valueOf(p.getString("cloud_backup_schedule", "OFF")!!)
             }.getOrDefault(CloudBackupSchedule.OFF),

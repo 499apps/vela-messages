@@ -864,12 +864,12 @@ class VelaComposeUiTest {
         composeRule.onNodeWithContentDescription("Celebration Screen Effects").performClick()
 
         composeRule.onNodeWithTag("settings_toggle_rich_links").performScrollTo()
-        composeRule.onNodeWithContentDescription("Rich Link Previews (Opt-In)").performClick()
+        composeRule.onNodeWithContentDescription("Rich Link Previews").performClick()
 
         composeRule.waitForIdle()
         assertFalse(repo.settings.value.sendFallbackReactions)
         assertFalse(repo.settings.value.screenEffectsEnabled)
-        assertTrue(repo.settings.value.richLinkPreviewsEnabled)
+        assertFalse(repo.settings.value.richLinkPreviewsEnabled)
     }
 
     @Test
