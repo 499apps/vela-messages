@@ -1,0 +1,4 @@
+MMS Thread Fix & Larger Rich Link Carousel:
+- Fixed incoming 1-on-1 MMS/GIFs/attachments creating duplicate "2 participants" threads by stripping your own SIM number and matching canonical phone numbers. Previously split threads auto-merge cleanly on startup.
+- Auto-enabled Rich Link Previews once for upgraders (toggleable in Settings).
+- Larger link carousel cards (168dp hero photo, bold place name, pinned address, Open in Maps pill) with longer timeouts and better Maps redirects.

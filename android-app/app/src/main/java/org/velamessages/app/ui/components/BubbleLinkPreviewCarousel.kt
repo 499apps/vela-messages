@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -121,7 +122,7 @@ fun BubbleLinkPreviewCarousel(
 
     val rowState = rememberLazyListState()
     val isSingle = cleanUrls.size == 1
-    val cardWidth = if (isSingle) 272.dp else 242.dp
+    val cardWidth = if (isSingle) 304.dp else 276.dp
 
     LazyRow(
         state = rowState,
@@ -129,9 +130,9 @@ fun BubbleLinkPreviewCarousel(
         horizontalArrangement = if (isSingle) {
             if (isOutgoing) Arrangement.End else Arrangement.Start
         } else {
-            Arrangement.spacedBy(8.dp)
+            Arrangement.spacedBy(10.dp)
         },
-        contentPadding = if (isSingle) PaddingValues(0.dp) else PaddingValues(end = 12.dp),
+        contentPadding = if (isSingle) PaddingValues(0.dp) else PaddingValues(end = 16.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("link_preview_carousel_$messageId")
@@ -148,6 +149,7 @@ fun BubbleLinkPreviewCarousel(
                 mutableStateOf<ImageBitmap?>(null)
             }
             var isLoadingMeta by remember(url, allowRemotePreview) { mutableStateOf(false) }
+            var isLoadingImage by remember(url, allowRemotePreview) { mutableStateOf(false) }
 
             LaunchedEffect(url, allowRemotePreview) {
                 if (allowRemotePreview) {
@@ -157,17 +159,19 @@ fun BubbleLinkPreviewCarousel(
                     isLoadingMeta = false
                     val imgUrl = fetched?.imageUrl
                     if (!imgUrl.isNullOrBlank()) {
+                        isLoadingImage = true
                         heroBitmap = LinkMetadataFetcher.fetchPreviewImageBitmap(imgUrl)
+                        isLoadingImage = false
                     }
                 }
             }
 
             Surface(
                 onClick = { onOpenUrl(url) },
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                tonalElevation = 2.dp,
+                tonalElevation = 3.dp,
                 modifier = Modifier
                     .width(cardWidth)
                     .testTag("link_preview_card_${messageId}_$index")
@@ -178,7 +182,7 @@ fun BubbleLinkPreviewCarousel(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(118.dp)
+                                .height(168.dp)
                         ) {
                             Image(
                                 bitmap = bmp,
@@ -194,34 +198,35 @@ fun BubbleLinkPreviewCarousel(
                                     .background(
                                         Brush.verticalGradient(
                                             listOf(
-                                                Color.Black.copy(alpha = 0.25f),
+                                                Color.Black.copy(alpha = 0.20f),
                                                 Color.Transparent,
-                                                Color.Black.copy(alpha = 0.58f)
+                                                Color.Black.copy(alpha = 0.62f)
                                             )
                                         )
                                     )
                             )
                             Surface(
-                                color = Color.Black.copy(alpha = 0.62f),
+                                color = Color.Black.copy(alpha = 0.68f),
                                 shape = RoundedCornerShape(999.dp),
                                 modifier = Modifier
                                     .align(Alignment.BottomStart)
-                                    .padding(8.dp)
+                                    .padding(10.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                                 ) {
                                     Icon(
                                         imageVector = presentation.icon,
                                         contentDescription = null,
                                         tint = Color.White,
-                                        modifier = Modifier.size(12.dp)
+                                        modifier = Modifier.size(13.dp)
                                     )
                                     Text(
                                         text = richPreview?.siteName?.takeIf { it.isNotBlank() } ?: presentation.host,
                                         style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
                                         color = Color.White,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -230,18 +235,18 @@ fun BubbleLinkPreviewCarousel(
                             }
                             if (!isSingle) {
                                 Surface(
-                                    color = Color.Black.copy(alpha = 0.65f),
+                                    color = Color.Black.copy(alpha = 0.68f),
                                     shape = RoundedCornerShape(999.dp),
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
-                                        .padding(8.dp)
+                                        .padding(10.dp)
                                 ) {
                                     Text(
                                         text = "${index + 1} / ${cleanUrls.size}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color.White,
                                         fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
                                 }
                             }
@@ -250,34 +255,51 @@ fun BubbleLinkPreviewCarousel(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(34.dp)
+                                .height(72.dp)
                                 .background(Brush.horizontalGradient(presentation.accentColors))
-                                .padding(horizontal = 10.dp),
-                            contentAlignment = Alignment.CenterStart
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(
-                                    imageVector = presentation.icon,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = richPreview?.siteName?.takeIf { it.isNotBlank() } ?: presentation.host,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                Surface(
+                                    color = Color.White.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.size(42.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = presentation.icon,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = richPreview?.siteName?.takeIf { it.isNotBlank() } ?: presentation.host,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (isLoadingMeta || isLoadingImage) {
+                                        Text(
+                                            text = if (presentation.isMaps) "Loading place & photo…" else "Loading preview…",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White.copy(alpha = 0.82f),
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                                 if (!isSingle) {
                                     Surface(
-                                        color = Color.Black.copy(alpha = 0.32f),
+                                        color = Color.Black.copy(alpha = 0.34f),
                                         shape = RoundedCornerShape(999.dp)
                                     ) {
                                         Text(
@@ -285,10 +307,20 @@ fun BubbleLinkPreviewCarousel(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = Color.White,
                                             fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                         )
                                     }
                                 }
+                            }
+                            if (isLoadingMeta || isLoadingImage) {
+                                LinearProgressIndicator(
+                                    color = Color.White,
+                                    trackColor = Color.White.copy(alpha = 0.25f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(2.dp)
+                                        .align(Alignment.BottomCenter)
+                                )
                             }
                         }
                     }
@@ -296,8 +328,8 @@ fun BubbleLinkPreviewCarousel(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         val title = richPreview?.title?.takeIf { it.isNotBlank() } ?: presentation.fallbackTitle
                         val subtitle = richPreview?.description?.takeIf { it.isNotBlank() }
@@ -305,37 +337,95 @@ fun BubbleLinkPreviewCarousel(
                             ?: if (isLoadingMeta && presentation.isMaps) "Loading place details…"
                             else url.trim().removePrefix("https://").removePrefix("http://")
 
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("link_preview_title_${messageId}_$index")
+                        )
+                        if (presentation.isMaps) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Place,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .padding(top = 1.dp)
+                                        .size(14.dp)
+                                )
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("link_preview_subtitle_${messageId}_$index")
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("link_preview_subtitle_${messageId}_$index")
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(1.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = title,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 2,
+                                text = runCatching { URI(url.trim()).host?.removePrefix("www.") }.getOrNull()
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: presentation.host,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("link_preview_title_${messageId}_$index")
+                                modifier = Modifier.weight(1f)
                             )
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                contentDescription = "Open link",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(13.dp)
-                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.testTag("link_preview_action_${messageId}_$index")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = if (presentation.isMaps) "Open in Maps" else "Open link",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
                         }
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag("link_preview_subtitle_${messageId}_$index")
-                        )
                     }
                 }
             }

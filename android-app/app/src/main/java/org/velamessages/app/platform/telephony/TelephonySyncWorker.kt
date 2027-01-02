@@ -28,6 +28,8 @@ import org.velamessages.app.data.MessageDirection
 import org.velamessages.app.data.MessageTransport
 import org.velamessages.app.data.SyncProgress
 import org.velamessages.app.data.canonicalPhoneMatchKey
+import org.velamessages.app.data.inferOwnPhoneNumberFromIncomingMms
+import org.velamessages.app.data.resolveIncomingMmsParticipants
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.concurrent.ConcurrentHashMap
@@ -166,7 +168,9 @@ class TelephonySyncWorker(
 
             val sims = runCatching { SimHelper.getActiveSims(appContext) }.getOrDefault(emptyList())
             if (sims.isNotEmpty()) repo.updateSims(sims)
-            val selfKeys = sims.mapNotNull { it.phoneNumber }
+            val ownNumbers = runCatching { SimHelper.getOwnPhoneNumbers(appContext) }.getOrDefault(emptySet()) +
+                sims.mapNotNull { it.phoneNumber }
+            val selfKeys = ownNumbers
                 .map { canonicalPhoneMatchKey(it) }
                 .filter { it.isNotEmpty() }
                 .toSet()
@@ -442,7 +446,15 @@ class TelephonySyncWorker(
                             batch.map { header ->
                                 async(Dispatchers.IO) {
                                     semaphore.withPermit {
-                                        val (fromAddr, participants) = loadMmsAddresses(appContext, header.mmsId, selfKeys)
+                                        val (fromAddr, participants, inferredOwn) = loadMmsAddresses(
+                                            appContext,
+                                            header.mmsId,
+                                            selfKeys,
+                                            header.direction
+                                        )
+                                        if (inferredOwn != null && selfKeys.isEmpty()) {
+                                            repo.recordOwnPhoneNumber(inferredOwn)
+                                        }
                                         val (bodyText, attachments) = if (batchedParts != null) {
                                             materializeMmsParts(appContext, header.mmsId, batchedParts[header.mmsId].orEmpty())
                                         } else {
@@ -587,10 +599,11 @@ class TelephonySyncWorker(
         private fun loadMmsAddresses(
             appContext: Context,
             mmsId: Long,
-            selfKeys: Set<String>
-        ): Pair<String?, List<String>> {
+            selfKeys: Set<String>,
+            direction: MessageDirection
+        ): Triple<String?, List<String>, String?> {
             var fromAddr: String? = null
-            val participants = LinkedHashSet<String>()
+            val toCcAddrs = ArrayList<String>()
             val uri = Uri.parse("content://mms/$mmsId/addr")
             runCatching {
                 appContext.contentResolver.query(
@@ -606,21 +619,37 @@ class TelephonySyncWorker(
                         val addr = (if (addrIdx >= 0) c.getString(addrIdx) else null)?.trim().orEmpty()
                         if (addr.isEmpty() || addr.equals("insert-address-token", ignoreCase = true)) continue
                         val type = if (typeIdx >= 0) c.getInt(typeIdx) else 0
-                        val key = canonicalPhoneMatchKey(addr)
                         if (type == MMS_ADDR_TYPE_FROM) {
-                            if (key !in selfKeys) {
-                                fromAddr = addr
-                                participants.add(addr)
-                            }
+                            if (fromAddr == null) fromAddr = addr
                         } else if (type == MMS_ADDR_TYPE_TO || type == MMS_ADDR_TYPE_CC) {
-                            if (key !in selfKeys) {
-                                participants.add(addr)
-                            }
+                            toCcAddrs.add(addr)
                         }
                     }
                 }
             }
-            return fromAddr to participants.toList()
+            if (direction == MessageDirection.INCOMING) {
+                val inferredOwn = inferOwnPhoneNumberFromIncomingMms(fromAddr, toCcAddrs)
+                val resolved = resolveIncomingMmsParticipants(fromAddr, toCcAddrs, selfKeys)
+                val cleanFrom = fromAddr?.takeUnless {
+                    val k = canonicalPhoneMatchKey(it)
+                    k.isNotEmpty() && k in selfKeys
+                }
+                return Triple(cleanFrom, resolved, inferredOwn)
+            }
+            val seen = LinkedHashSet<String>()
+            val outgoingParts = ArrayList<String>()
+            for (addr in toCcAddrs) {
+                val key = canonicalPhoneMatchKey(addr)
+                if (key.isNotEmpty() && key in selfKeys) continue
+                if (seen.add(key.ifEmpty { addr.lowercase() })) {
+                    outgoingParts.add(addr)
+                }
+            }
+            val cleanFrom = fromAddr?.takeUnless {
+                val k = canonicalPhoneMatchKey(it)
+                k.isNotEmpty() && k in selfKeys
+            }
+            return Triple(cleanFrom, outgoingParts, null)
         }
 
         private fun loadMmsParts(appContext: Context, mmsId: Long): Pair<String, List<Attachment>> {

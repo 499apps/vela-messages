@@ -10,7 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-34D399?style=for-the-badge)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-Core%20%2B%20UniFFI%200.28-F97316?style=for-the-badge&logo=rust&logoColor=white)](rust-core/)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20%7C%20API%2036%20%7C%2016KB-38BDF8?style=for-the-badge&logo=android&logoColor=white)](android-app/)
-[![Release](https://img.shields.io/badge/Release-v1.2.30-8B5CF6?style=for-the-badge)](https://github.com/499apps/vela-messages/releases)
+[![Release](https://img.shields.io/badge/Release-v1.2.31-8B5CF6?style=for-the-badge)](https://github.com/499apps/vela-messages/releases)
 [![Zero Telemetry](https://img.shields.io/badge/Telemetry-Zero-10B981?style=for-the-badge)](docs/PRIVACY_POLICY.md)
 
 [Download APK](https://github.com/499apps/vela-messages/releases/latest) · [Website](https://499apps.com/vela/) · [Privacy Policy](docs/PRIVACY_POLICY.md) · [Architecture](docs/ARCHITECTURE.md) · [Release Channels](docs/RELEASE_CHANNELS.md)
@@ -43,7 +43,8 @@
 ## Why Vela Messages?
 
 - **Mechanical Half-Rotary Thumb Wheel** — Anchored right in the one-handed thumb zone. Flick fast for **fidget-spinner freewheel inertia** with **velocity-matched linear-motor haptics** (`VibrationEffect.Composition`), and tap the centered hub to jump straight into **Chats, Starred, Folders, Images, Videos, Files, Addresses, Links, Codes, Emails, Phones, or Settings**.
-- **Instant Offline Previews** — Real local photos (downsampled off the main thread), PDF page-1 thumbnails via `PdfRenderer`, spreadsheet/blueprint document sheets, **deterministic offline vector mini-maps** for street addresses & map links, spaced monospace OTP digits, and tracking barcodes — zero network requests.
+- **Instant Offline Previews & Rich Link Carousel** — Real local photos (downsampled off the main thread), PDF page-1 thumbnails via `PdfRenderer`, spreadsheet/blueprint document sheets, **deterministic offline vector mini-maps** for street addresses & map links, spaced monospace OTP digits, tracking barcodes, and a **large horizontal link preview carousel** showing Google Maps place names, street addresses, and photos (opt-outable in Settings, always off for spam).
+- **Smart MMS Thread Unification** — Incoming 1-on-1 MMS photos, GIFs, and attachments automatically stay inside your existing contact conversation (stripping your own SIM number and canonicalizing `+1`/10-digit formats) and heal any previously split duplicate threads on startup.
 - **Pure-Rust Core (`rust-core/`)** — 8 crates compiled for `arm64-v8a`, `armeabi-v7a`, and `x86_64` with **16 KB page-size alignment** for Android 15+, **zero OpenSSL / `aws-lc-sys`**, and **UniFFI 0.28** bindings.
 - **Honest 3-Mode GSMA RCS UP 2.7/3.0** — Runtime `SipDelegateManager` (API 31+) eligibility probe, optional Direct IMS/SIP/MSRP over TLS, and pure-Rust **RFC 9420 MLS E2EE** (`mls-rs`) with seamless SMS/MMS fallback.
 - **Smart Offline Passbook & OTP Auto-Delete** — Bank debit/credit summaries, bills due, package tracking, flight PNRs, and 1-tap notification OTP copy with configurable TTL cleanup.

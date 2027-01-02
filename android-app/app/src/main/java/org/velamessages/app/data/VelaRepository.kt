@@ -16,7 +16,91 @@ import org.velamessages.app.BuildConfig
 import org.velamessages.app.platform.notifications.VelaNotificationManager
 import org.velamessages.app.platform.security.VelaVaultCrypto
 import java.util.Calendar
+import java.util.Collections
 import java.util.UUID
+
+private fun cleanMmsAddress(raw: String?): String? {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty() || trimmed.equals("insert-address-token", ignoreCase = true)) return null
+    return trimmed
+}
+
+private fun dedupeParticipantsByCanonicalKey(addresses: List<String>): List<String> {
+    val seen = LinkedHashSet<String>()
+    val result = ArrayList<String>(addresses.size)
+    for (raw in addresses) {
+        val clean = cleanMmsAddress(raw) ?: continue
+        val key = canonicalPhoneMatchKey(clean).ifEmpty { clean.lowercase() }
+        if (seen.add(key)) {
+            result.add(clean)
+        }
+    }
+    return result
+}
+
+/**
+ * Resolves the true remote participants for an incoming MMS RetrieveConf PDU or Telephony MMS row.
+ *
+ * - Deduplicates formatting variants (e.g., `18016617769` vs `8016617769`) via [canonicalPhoneMatchKey].
+ * - Strips known local device phone numbers ([ownPhoneNumbers]).
+ * - **OMA 1-on-1 MMS fallback:** when `fromAddress` is present and there is at most one other
+ *   recipient in `To:`/`Cc:`, that single recipient on an incoming MMS is the local device's own
+ *   SIM number — even if the carrier/ROM hides it from `READ_PHONE_NUMBERS` — so collapse to
+ *   `listOf(fromAddress)` instead of creating a bogus 2-participant group thread.
+ */
+fun resolveIncomingMmsParticipants(
+    fromAddress: String?,
+    recipients: List<String>,
+    ownPhoneNumbers: Collection<String> = emptyList()
+): List<String> {
+    val ownKeys = ownPhoneNumbers
+        .map { canonicalPhoneMatchKey(it) }
+        .filter { it.isNotEmpty() }
+        .toSet()
+    val from = cleanMmsAddress(fromAddress)
+    val dedupedRecipients = dedupeParticipantsByCanonicalKey(recipients)
+
+    if (from != null) {
+        val fromKey = canonicalPhoneMatchKey(from).ifEmpty { from.lowercase() }
+        val otherRecipients = dedupedRecipients.filterNot {
+            val k = canonicalPhoneMatchKey(it).ifEmpty { it.lowercase() }
+            k == fromKey
+        }
+        // In an incoming 1-on-1 MMS, the single To: header is always the local device's own SIM number.
+        if (otherRecipients.size <= 1) {
+            return listOf(from)
+        }
+        val filteredOthers = otherRecipients.filterNot {
+            val k = canonicalPhoneMatchKey(it)
+            k.isNotEmpty() && k in ownKeys
+        }
+        return dedupeParticipantsByCanonicalKey(listOf(from) + filteredOthers)
+    }
+
+    val stripped = dedupedRecipients.filterNot {
+        val k = canonicalPhoneMatchKey(it)
+        k.isNotEmpty() && k in ownKeys
+    }
+    return stripped.ifEmpty { dedupedRecipients.ifEmpty { listOf("MMS") } }
+}
+
+/**
+ * Infers the local device's own phone number from an incoming 1-on-1 MMS header when there is
+ * a valid `fromAddress` and exactly one distinct `To:` recipient different from `fromAddress`.
+ */
+fun inferOwnPhoneNumberFromIncomingMms(
+    fromAddress: String?,
+    recipients: List<String>
+): String? {
+    val from = cleanMmsAddress(fromAddress) ?: return null
+    val fromKey = canonicalPhoneMatchKey(from).ifEmpty { from.lowercase() }
+    val others = dedupeParticipantsByCanonicalKey(recipients).filterNot {
+        val k = canonicalPhoneMatchKey(it).ifEmpty { it.lowercase() }
+        k == fromKey
+    }
+    val candidate = others.singleOrNull() ?: return null
+    return candidate.takeIf { canonicalPhoneMatchKey(it).length >= 7 }
+}
 
 /**
  * Single source of truth for Vela Messages state.
@@ -119,6 +203,9 @@ class VelaRepository(
     private var persistJob: Job? = null
 
     private val _dedupKeys = mutableSetOf<String>()
+    private val _knownOwnPhoneKeys: MutableSet<String> = Collections.synchronizedSet(
+        prefs?.getStringSet("known_own_phone_keys", emptySet()).orEmpty().toMutableSet()
+    )
 
     @Volatile
     private var vaultKeyBytes: ByteArray? = null
@@ -353,6 +440,9 @@ class VelaRepository(
                 }
             }
             rebuildEntityIndex()
+            if (currentOwnPhoneKeys().isNotEmpty()) {
+                mergeSelfNumberDuplicateConversations()
+            }
             // Auto-migrate existing users who already have stored messages so they are never prompted/re-imported again
             if (loadedFromDb.messagesByConversation.values.any { it.isNotEmpty() } &&
                 !_settings.value.initialHistoryImportCompleted
@@ -404,9 +494,53 @@ class VelaRepository(
     // SIMs & Settings
     // ------------------------------------------------------------------------
 
+    private fun currentOwnPhoneKeys(extra: Collection<String> = emptyList()): Set<String> {
+        val keys = LinkedHashSet<String>()
+        synchronized(_knownOwnPhoneKeys) {
+            keys.addAll(_knownOwnPhoneKeys)
+        }
+        for (sim in _sims.value) {
+            val k = sim.phoneNumber?.let { canonicalPhoneMatchKey(it) }.orEmpty()
+            if (k.length >= 7) keys.add(k)
+        }
+        for (raw in extra) {
+            val k = canonicalPhoneMatchKey(raw)
+            if (k.length >= 7) keys.add(k)
+        }
+        return keys
+    }
+
+    /** Records a known local SIM phone number and heals any previously split self-number MMS threads. */
+    fun recordOwnPhoneNumber(phoneNumber: String?) {
+        val k = phoneNumber?.let { canonicalPhoneMatchKey(it) }.orEmpty()
+        if (k.length < 7) return
+        val added = _knownOwnPhoneKeys.add(k)
+        if (added) {
+            val snapshot = synchronized(_knownOwnPhoneKeys) { _knownOwnPhoneKeys.toSet() }
+            prefs?.edit()?.putStringSet("known_own_phone_keys", snapshot)?.apply()
+            if (!_isHydrating.value) {
+                mergeSelfNumberDuplicateConversations()
+            }
+        }
+    }
+
     fun updateSims(activeSims: List<SimInfo>) {
         if (activeSims.isNotEmpty()) {
             _sims.value = activeSims
+            var changed = false
+            for (sim in activeSims) {
+                val k = sim.phoneNumber?.let { canonicalPhoneMatchKey(it) }.orEmpty()
+                if (k.length >= 7 && _knownOwnPhoneKeys.add(k)) {
+                    changed = true
+                }
+            }
+            if (changed) {
+                val snapshot = synchronized(_knownOwnPhoneKeys) { _knownOwnPhoneKeys.toSet() }
+                prefs?.edit()?.putStringSet("known_own_phone_keys", snapshot)?.apply()
+            }
+            if (!_isHydrating.value && currentOwnPhoneKeys().isNotEmpty()) {
+                mergeSelfNumberDuplicateConversations()
+            }
         }
     }
 
@@ -439,10 +573,22 @@ class VelaRepository(
         participants: List<String>? = null,
         persist: Boolean = true
     ): Conversation {
-        val rawParticipants = (participants ?: listOf(address))
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .ifEmpty { listOf(address.ifBlank { "Unknown" }) }
+        val dedupedParticipants = dedupeParticipantsByCanonicalKey(
+            (participants ?: listOf(address))
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .ifEmpty { listOf(address.ifBlank { "Unknown" }) }
+        ).ifEmpty { listOf(address.trim().ifBlank { "Unknown" }) }
+        val ownKeys = currentOwnPhoneKeys()
+        val withoutOwn = if (ownKeys.isNotEmpty() && dedupedParticipants.size > 1) {
+            dedupedParticipants.filterNot {
+                val k = canonicalPhoneMatchKey(it)
+                k.isNotEmpty() && k in ownKeys
+            }.ifEmpty { dedupedParticipants }
+        } else {
+            dedupedParticipants
+        }
+        val rawParticipants = withoutOwn
         val isGroup = rawParticipants.size > 1
         val targetKeys = rawParticipants.map { canonicalPhoneMatchKey(it) }.toSet()
 
@@ -498,6 +644,156 @@ class VelaRepository(
         if (nameKey.isEmpty()) return true
         return trimmed.none { it.isLetter() } &&
             participants.any { canonicalPhoneMatchKey(it) == nameKey }
+    }
+
+    /**
+     * Automatically heals duplicate conversations that were accidentally split into a
+     * 2-participant "group" thread containing `[contact, ownPhoneNumber]` (or formatting duplicates
+     * like `["18016617769", "8016617769"]`).
+     *
+     * Messages from the duplicate thread are merged safely into the matching 1-on-1 (or real group)
+     * conversation, preserving contact display name, unread counts, and pinning state. On SQLite,
+     * the updated target + reassigned messages are committed FIRST before deleting the duplicate.
+     */
+    fun mergeSelfNumberDuplicateConversations(extraOwnNumbers: Collection<String> = emptyList()): Int {
+        val ownKeys = currentOwnPhoneKeys(extraOwnNumbers)
+        if (ownKeys.isEmpty()) return 0
+
+        val currentConvs = _conversations.value.toMutableList()
+        val currentMsgs = _messagesByConversation.value.mapValues { it.value.toMutableList() }.toMutableMap()
+        val removedConvIds = mutableSetOf<String>()
+        val updatedConvIds = mutableSetOf<String>()
+        var healedCount = 0
+
+        val candidates = currentConvs.filter { it.deletedAtMs == null && (it.participants.size > 1 || it.isGroup) }
+        for (conv in candidates) {
+            if (conv.id in removedConvIds) continue
+            val deduped = dedupeParticipantsByCanonicalKey(conv.participants)
+            val remaining = deduped.filterNot {
+                val k = canonicalPhoneMatchKey(it)
+                k.isNotEmpty() && k in ownKeys
+            }
+            if (remaining.isEmpty()) continue
+            val changed = remaining.size != conv.participants.size ||
+                (remaining.size == 1 && conv.isGroup)
+            if (!changed) continue
+
+            val targetIsGroup = remaining.size > 1
+            val remainingKeys = remaining.map { canonicalPhoneMatchKey(it) }.filter { it.isNotEmpty() }.toSet()
+            if (remainingKeys.isEmpty()) continue
+
+            val targetIdx = currentConvs.indexOfFirst { other ->
+                other.id != conv.id &&
+                    other.id !in removedConvIds &&
+                    other.deletedAtMs == null &&
+                    other.isGroup == targetIsGroup &&
+                    if (!targetIsGroup) {
+                        other.participants.any { canonicalPhoneMatchKey(it) in remainingKeys }
+                    } else {
+                        other.participants.map { canonicalPhoneMatchKey(it) }.filter { it.isNotEmpty() }.toSet() == remainingKeys
+                    }
+            }
+
+            if (targetIdx >= 0) {
+                val target = currentConvs[targetIdx]
+                val targetMessages = currentMsgs[target.id].orEmpty()
+                val dupMessages = currentMsgs.remove(conv.id).orEmpty().map { it.copy(conversationId = target.id) }
+                val seenIds = HashSet<String>()
+                val seenDedup = HashSet<String>()
+                val mergedMessages = (targetMessages + dupMessages)
+                    .filter { msg ->
+                        if (!seenIds.add(msg.id)) return@filter false
+                        if (msg.dedupKey.isNotBlank() && !seenDedup.add(msg.dedupKey)) return@filter false
+                        true
+                    }
+                    .sortedWith(compareBy<Message> { it.timestamps.receivedAtMs }.thenBy { it.timestamps.sentAtMs })
+                    .toMutableList()
+                currentMsgs[target.id] = mergedMessages
+
+                val latest = mergedMessages.lastOrNull()
+                val preview = latest?.let { m ->
+                    m.body.ifBlank {
+                        when {
+                            m.attachments.any { it.mimeType.equals("image/gif", ignoreCase = true) } -> "GIF"
+                            m.attachments.any { it.mimeType.startsWith("image/") } -> "📷 Photo"
+                            m.attachments.any { it.mimeType.startsWith("video/") } -> "🎬 Video"
+                            m.attachments.any { it.mimeType.startsWith("audio/") } -> "🎤 Voice note"
+                            m.attachments.isNotEmpty() -> "📎 ${m.attachments.first().fileName ?: "Attachment"}"
+                            else -> m.transport.label
+                        }
+                    }
+                } ?: target.lastMessagePreview
+
+                val resolvedName = when {
+                    !target.displayName.isNullOrBlank() && !isDisplayNamePhoneOnly(target.displayName, target.participants) ->
+                        target.displayName
+                    !conv.displayName.isNullOrBlank() && !isDisplayNamePhoneOnly(conv.displayName, conv.participants) ->
+                        conv.displayName
+                    else -> target.displayName ?: conv.displayName
+                }
+                val mergedNote = listOfNotNull(
+                    target.note?.takeIf { it.isNotBlank() },
+                    conv.note?.takeIf { it.isNotBlank() && it != target.note }
+                ).joinToString("\n").takeIf { it.isNotBlank() }
+
+                currentConvs[targetIdx] = target.copy(
+                    displayName = resolvedName,
+                    isPinned = target.isPinned || conv.isPinned,
+                    unreadCount = target.unreadCount + conv.unreadCount,
+                    lastMessageId = latest?.id ?: target.lastMessageId,
+                    lastMessagePreview = preview,
+                    lastMessageAtMs = maxOf(target.lastMessageAtMs, conv.lastMessageAtMs, latest?.timestamps?.receivedAtMs ?: 0L),
+                    lastSimSlot = latest?.simSlot ?: target.lastSimSlot ?: conv.lastSimSlot,
+                    lastTransport = latest?.transport ?: target.lastTransport,
+                    note = mergedNote
+                )
+                removedConvIds.add(conv.id)
+                updatedConvIds.add(target.id)
+                healedCount++
+            } else {
+                val convIdx = currentConvs.indexOfFirst { it.id == conv.id }
+                if (convIdx >= 0) {
+                    currentConvs[convIdx] = conv.copy(
+                        participants = remaining,
+                        isGroup = targetIsGroup
+                    )
+                    updatedConvIds.add(conv.id)
+                    healedCount++
+                }
+            }
+        }
+
+        if (healedCount == 0) return 0
+
+        val finalConvs = currentConvs.filterNot { it.id in removedConvIds }
+        _conversations.value = finalConvs
+        _messagesByConversation.value = currentMsgs.mapValues { it.value.toList() }
+        rebuildEntityIndex()
+
+        val db = localDb
+        if (db != null) {
+            val diskConvs = finalConvs
+                .filter { it.id in updatedConvIds }
+                .map { prepareConversationForDisk(it) }
+            val convMap = finalConvs.associateBy { it.id }
+            val diskMsgs = currentMsgs
+                .filterKeys { it in updatedConvIds }
+                .mapValues { (convId, list) ->
+                    val c = convMap[convId]
+                    list.map { prepareMessageForDisk(c, it) }
+                }
+            val idsToDelete = removedConvIds.toList()
+            persistScope.launch {
+                runCatching {
+                    // Upsert target conversations and reassigned messages FIRST before deleting duplicates
+                    db.upsertConversationsAndMessages(diskConvs, diskMsgs)
+                    if (idsToDelete.isNotEmpty()) {
+                        db.deleteConversationsByIds(idsToDelete)
+                    }
+                }
+            }
+        }
+        return healedCount
     }
 
     /**
@@ -1409,7 +1705,12 @@ class VelaRepository(
         simSlot: Int?,
         isRead: Boolean = false
     ): Message {
-        val cleanParts = participants.ifEmpty { listOf(senderAddress) }
+        val ownNums = currentOwnPhoneKeys()
+        val cleanParts = resolveIncomingMmsParticipants(
+            fromAddress = senderAddress,
+            recipients = participants,
+            ownPhoneNumbers = ownNums
+        )
         val conv = getOrCreateConversation(
             address = senderAddress,
             displayName = displayName,
@@ -2376,6 +2677,16 @@ class VelaRepository(
 
     private fun loadSettings(): AppSettings {
         val p = prefs ?: return AppSettings()
+        val richLinkPreviewsMigrated = p.getBoolean("rich_link_previews_default_on_v2", false)
+        val richLinkPreviewsEnabled = if (!richLinkPreviewsMigrated) {
+            p.edit()
+                .putBoolean("rich_link_previews_enabled", true)
+                .putBoolean("rich_link_previews_default_on_v2", true)
+                .apply()
+            true
+        } else {
+            p.getBoolean("rich_link_previews_enabled", true)
+        }
         return AppSettings(
             themeMode = runCatching { ThemeMode.valueOf(p.getString("theme_mode", "DARK")!!) }.getOrDefault(ThemeMode.DARK),
             amoledBlack = p.getBoolean("amoled_black", true),
@@ -2401,7 +2712,7 @@ class VelaRepository(
             otpCopyAutoMarkRead = p.getBoolean("otp_copy_auto_mark_read", true),
             sendFallbackReactions = p.getBoolean("send_fallback_reactions", true),
             screenEffectsEnabled = p.getBoolean("screen_effects_enabled", true),
-            richLinkPreviewsEnabled = p.getBoolean("rich_link_previews_enabled", true),
+            richLinkPreviewsEnabled = richLinkPreviewsEnabled,
             cloudBackupSchedule = runCatching {
                 CloudBackupSchedule.valueOf(p.getString("cloud_backup_schedule", "OFF")!!)
             }.getOrDefault(CloudBackupSchedule.OFF),

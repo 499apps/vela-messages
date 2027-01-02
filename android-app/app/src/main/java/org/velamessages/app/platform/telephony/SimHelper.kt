@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.telephony.SubscriptionInfo
 import android.telephony.SubscriptionManager
+import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import org.velamessages.app.data.SimInfo
 
@@ -45,6 +46,41 @@ object SimHelper {
         }.sortedBy { it.slotIndex }
     }
 
+    /**
+     * Collects all known local SIM / device phone numbers using SubscriptionManager and
+     * TelephonyManager fallbacks (safe under READ_PHONE_NUMBERS, READ_SMS, or READ_PHONE_STATE).
+     */
+    @SuppressLint("MissingPermission", "HardwareIds")
+    @Suppress("DEPRECATION")
+    fun getOwnPhoneNumbers(context: Context): Set<String> {
+        val numbers = LinkedHashSet<String>()
+        for (sim in getActiveSims(context)) {
+            sim.phoneNumber?.trim()?.takeIf { it.isNotEmpty() }?.let { numbers.add(it) }
+        }
+        val canReadNumber = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_PHONE_NUMBERS
+        ) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_SMS
+            ) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_PHONE_STATE
+            ) == PackageManager.PERMISSION_GRANTED
+        if (canReadNumber) {
+            runCatching {
+                context.getSystemService(TelephonyManager::class.java)?.line1Number
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { numbers.add(it) }
+            }
+        }
+        return numbers
+    }
+
+    @SuppressLint("MissingPermission", "HardwareIds")
     @Suppress("DEPRECATION")
     private fun readPhoneNumberSafe(
         context: Context,
@@ -55,15 +91,34 @@ object SimHelper {
             context,
             Manifest.permission.READ_PHONE_NUMBERS
         ) == PackageManager.PERMISSION_GRANTED
-        if (!hasNumbers) return null
+        val hasReadSms = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_SMS
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasPhoneState = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_PHONE_STATE
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasNumbers && !hasReadSms && !hasPhoneState) return null
 
-        return runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                manager.getPhoneNumber(info.subscriptionId).takeIf { it.isNotBlank() }
-            } else {
-                info.number?.takeIf { it.isNotBlank() }
-            }
+        val fromSubApi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching { manager.getPhoneNumber(info.subscriptionId)?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull()
+        } else null
+        if (fromSubApi != null) return fromSubApi
+
+        val fromInfo = runCatching { info.number?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull()
+        if (fromInfo != null) return fromInfo
+
+        val tm = context.getSystemService(TelephonyManager::class.java)
+        val fromSubTm = runCatching {
+            tm?.createForSubscriptionId(info.subscriptionId)?.line1Number?.trim()?.takeIf { it.isNotEmpty() }
         }.getOrNull()
+        if (fromSubTm != null) return fromSubTm
+
+        if (info.simSlotIndex == 0) {
+            return runCatching { tm?.line1Number?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull()
+        }
+        return null
     }
 
     fun slotIndexForSubscription(context: Context, subscriptionId: Int?): Int? {

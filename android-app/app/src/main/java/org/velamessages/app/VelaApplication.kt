@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.velamessages.app.data.VelaBackupMediaPacker
 import org.velamessages.app.data.VelaRepository
+import org.velamessages.app.data.inferOwnPhoneNumberFromIncomingMms
+import org.velamessages.app.data.resolveIncomingMmsParticipants
 import org.velamessages.app.platform.background.CloudBackupWorker
 import org.velamessages.app.platform.background.OtpAutoDeleteWorker
 import org.velamessages.app.platform.background.ScheduledMessageWorker
@@ -48,6 +50,8 @@ class VelaApplication : Application() {
         // Push SIMs & RCS status into Rust once async bootstrap completes (never blocks cold start)
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             repository.isHydrating.first { !it }
+            val knownOwnNumbers = SimHelper.getOwnPhoneNumbers(this@VelaApplication)
+            repository.mergeSelfNumberDuplicateConversations(knownOwnNumbers)
             if (activeSims.isNotEmpty()) {
                 repository.bridge.syncSims(activeSims)
             }
@@ -59,14 +63,20 @@ class VelaApplication : Application() {
 
         // Wire real decoded MMS payloads directly into repository (photos, videos, animated GIFs, group MMS)
         MmsDownloadedReceiver.onMmsDecoded = { ctx, decoded, attachments, subId, simSlot ->
+            val ownNumbers = SimHelper.getOwnPhoneNumbers(ctx) +
+                repository.sims.value.mapNotNull { it.phoneNumber }
+            inferOwnPhoneNumberFromIncomingMms(decoded.fromAddress, decoded.recipients)
+                ?.let { repository.recordOwnPhoneNumber(it) }
+            val parts = resolveIncomingMmsParticipants(
+                fromAddress = decoded.fromAddress,
+                recipients = decoded.recipients,
+                ownPhoneNumbers = ownNumbers
+            )
             val sender = decoded.fromAddress?.takeIf { it.isNotBlank() }
-                ?: decoded.recipients.firstOrNull()
+                ?: parts.firstOrNull()
                 ?: "MMS"
-            val parts = (listOfNotNull(decoded.fromAddress?.takeIf { it.isNotBlank() }) + decoded.recipients)
-                .distinct()
-                .ifEmpty { listOf(sender) }
             val resolvedDisplayName = if (parts.size == 1) {
-                ContactPhotoCache.lookupContactNameSync(ctx, sender)
+                ContactPhotoCache.lookupContactNameSync(ctx, parts.first())
             } else null
             val msg = repository.onIncomingMms(
                 senderAddress = sender,

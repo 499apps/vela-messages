@@ -116,6 +116,13 @@ fun extractGoogleMapsUrlDetails(url: String): GoogleMapsPlaceDetails {
  * For Google Maps URLs, extracts place name, street address/city, and real place photo while stripping
  * generic Google Maps boilerplate. Rejects non-HTTPS URLs (unless loopback test override is enabled).
  */
+private fun resolveRelativeUrl(baseUrl: String, target: String): String? {
+    val cleanTarget = target.trim()
+    if (cleanTarget.isEmpty()) return null
+    return runCatching { URL(URL(baseUrl), cleanTarget).toString() }.getOrNull()
+        ?: runCatching { URI(baseUrl).resolve(cleanTarget).toString() }.getOrNull()
+}
+
 fun parseOpenGraphMeta(url: String, html: String, forceMaps: Boolean = false): RichLinkPreview? {
     val cleanUrl = url.trim()
     if (!isAllowedPreviewUrl(cleanUrl)) return null
@@ -124,12 +131,15 @@ fun parseOpenGraphMeta(url: String, html: String, forceMaps: Boolean = false): R
 
     var ogTitle: String? = null
     var twitterTitle: String? = null
+    var itemPropName: String? = null
     var ogDescription: String? = null
     var twitterDescription: String? = null
+    var itemPropDescription: String? = null
     var metaDescription: String? = null
     var ogSiteName: String? = null
     var ogImage: String? = null
     var twitterImage: String? = null
+    var itemPropImage: String? = null
 
     if (html.isNotBlank()) {
         for (match in META_TAG_REGEX.findAll(html)) {
@@ -140,16 +150,22 @@ fun parseOpenGraphMeta(url: String, html: String, forceMaps: Boolean = false): R
                 attrs[key] = value
             }
             val content = attrs["content"]?.let(::cleanMetaText)?.takeIf { it.isNotEmpty() } ?: continue
-            val prop = (attrs["property"] ?: attrs["name"])?.lowercase() ?: continue
+            val prop = (attrs["property"] ?: attrs["name"] ?: attrs["itemprop"])?.lowercase() ?: continue
             when (prop) {
                 "og:title" -> if (ogTitle == null) ogTitle = content
                 "twitter:title" -> if (twitterTitle == null) twitterTitle = content
+                "name" -> if (itemPropName == null) itemPropName = content
                 "og:description" -> if (ogDescription == null) ogDescription = content
                 "twitter:description" -> if (twitterDescription == null) twitterDescription = content
-                "description" -> if (metaDescription == null) metaDescription = content
+                "description" -> if (attrs["itemprop"]?.equals("description", ignoreCase = true) == true) {
+                    if (itemPropDescription == null) itemPropDescription = content
+                } else if (metaDescription == null) {
+                    metaDescription = content
+                }
                 "og:site_name" -> if (ogSiteName == null) ogSiteName = content
                 "og:image", "og:image:secure_url" -> if (ogImage == null) ogImage = content
                 "twitter:image", "twitter:image:src" -> if (twitterImage == null) twitterImage = content
+                "image" -> if (itemPropImage == null) itemPropImage = content
             }
         }
     }
@@ -162,11 +178,11 @@ fun parseOpenGraphMeta(url: String, html: String, forceMaps: Boolean = false): R
             ?.takeIf { it.isNotEmpty() }
     } else null
 
-    val rawTitle = ogTitle ?: twitterTitle ?: htmlTitle
-    val rawDesc = ogDescription ?: twitterDescription ?: metaDescription
+    val rawTitle = ogTitle ?: twitterTitle ?: itemPropName ?: htmlTitle
+    val rawDesc = ogDescription ?: twitterDescription ?: itemPropDescription ?: metaDescription
 
-    val resolvedImageUrl = (ogImage ?: twitterImage)?.let { rawImg ->
-        val abs = runCatching { URI(cleanUrl).resolve(rawImg).toString() }.getOrNull() ?: return@let null
+    val resolvedImageUrl = (ogImage ?: twitterImage ?: itemPropImage)?.let { rawImg ->
+        val abs = resolveRelativeUrl(cleanUrl, rawImg) ?: return@let null
         val pathOnly = abs.lowercase().substringBefore('?').substringBefore('#')
         if (!isAllowedPreviewUrl(abs)) return@let null
         if (pathOnly.endsWith(".svg") || pathOnly.endsWith(".ico")) return@let null
@@ -257,11 +273,11 @@ private fun unescapeHtmlEntities(input: String): String =
 
 object LinkMetadataFetcher {
 
-    private const val CONNECT_TIMEOUT_MS = 5_000
-    private const val READ_TIMEOUT_MS = 6_000
+    private const val CONNECT_TIMEOUT_MS = 8_000
+    private const val READ_TIMEOUT_MS = 10_000
     private const val MAX_HTML_BYTES = 64 * 1024
     private const val MAX_IMAGE_BYTES = 2560 * 1024
-    private const val MAX_IMAGE_DIM_PX = 640
+    private const val MAX_IMAGE_DIM_PX = 720
     private const val MAX_REDIRECT_HOPS = 5
     private const val PREVIEW_USER_AGENT = "VelaMessages/1.2 (compatible; Twitterbot/1.0)"
 
@@ -367,8 +383,7 @@ object LinkMetadataFetcher {
                     if (status in 300..399) {
                         val location = connection.getHeaderField("Location")?.trim().orEmpty()
                         if (location.isEmpty() || hop == MAX_REDIRECT_HOPS) return@withContext null
-                        val nextUrl = runCatching { URI(currentUrl).resolve(location).toString() }.getOrNull()
-                            ?: return@withContext null
+                        val nextUrl = resolveRelativeUrl(currentUrl, location) ?: return@withContext null
                         if (!isAllowedPreviewUrl(nextUrl)) return@withContext null
                         currentUrl = nextUrl
                         continue
@@ -463,8 +478,7 @@ object LinkMetadataFetcher {
                     if (status in 300..399) {
                         val location = connection.getHeaderField("Location")?.trim().orEmpty()
                         if (location.isEmpty() || hop == MAX_REDIRECT_HOPS) return@withContext null
-                        val nextUrl = runCatching { URI(currentUrl).resolve(location).toString() }.getOrNull()
-                            ?: return@withContext null
+                        val nextUrl = resolveRelativeUrl(currentUrl, location) ?: return@withContext null
                         if (!isAllowedPreviewUrl(nextUrl)) return@withContext null
                         currentUrl = nextUrl
                         continue

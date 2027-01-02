@@ -1,6 +1,7 @@
 package org.velamessages.app
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -17,6 +18,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
@@ -26,6 +28,7 @@ import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -558,12 +561,39 @@ class MessageClickableLinksTest {
 
             composeRule.onNodeWithTag("link_preview_hero_image_${msg.id}_0", useUnmergedTree = true)
                 .assertIsDisplayed()
+            val heroBounds = composeRule.onNodeWithTag("link_preview_hero_image_${msg.id}_0", useUnmergedTree = true)
+                .getUnclippedBoundsInRoot()
+            val heroHeight = heroBounds.bottom - heroBounds.top
+            assertTrue("Expected larger hero image >= 150.dp, got $heroHeight", heroHeight >= 150.dp)
             composeRule.onNodeWithTag("link_preview_title_${msg.id}_0", useUnmergedTree = true)
                 .assertTextContains("Poppi's Frozen Yogurt")
             composeRule.onNodeWithTag("link_preview_subtitle_${msg.id}_0", useUnmergedTree = true)
                 .assertTextContains("3412 Bengal Blvd, Cottonwood Heights, UT 84121")
+            composeRule.onNodeWithTag("link_preview_action_${msg.id}_0", useUnmergedTree = true)
+                .assertIsDisplayed()
+            composeRule.onNodeWithText("Open in Maps", useUnmergedTree = true)
+                .assertIsDisplayed()
         } finally {
             runCatching { server.close() }
         }
+    }
+
+    @Test
+    fun loadSettings_migratesLegacyRichLinkPreviewsFalseToTrueOnce_andRespectsManualOptOut() {
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = ctx.getSharedPreferences("vela_rich_link_mig_${System.nanoTime()}", Context.MODE_PRIVATE)
+        // Simulate an upgrader coming from v1.2.29 or earlier where false was persisted without migration flag
+        prefs.edit()
+            .putBoolean("rich_link_previews_enabled", false)
+            .commit()
+
+        val upgradedRepo = VelaRepository(prefs = prefs, seedSampleData = false)
+        assertTrue(upgradedRepo.settings.value.richLinkPreviewsEnabled)
+        assertTrue(prefs.getBoolean("rich_link_previews_default_on_v2", false))
+
+        // User explicitly turns Rich Link Previews OFF after migration — must stay OFF on next launch
+        upgradedRepo.updateSettings { it.copy(richLinkPreviewsEnabled = false) }
+        val relaunchedRepo = VelaRepository(prefs = prefs, seedSampleData = false)
+        assertFalse(relaunchedRepo.settings.value.richLinkPreviewsEnabled)
     }
 }
