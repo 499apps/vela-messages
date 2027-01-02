@@ -1,0 +1,5 @@
+Compact Keyboard Typing Mode (No More Dead Gap):
+- Hides the floating Rotary & Scroll-to-Top buttons while the keyboard is open and shrinks bottom list padding (116dp → 8dp) so the latest message sits right above the composer.
+- Auto-collapses the secondary top action row while typing (keeping Contact Name/Number & Call visible).
+- Tucks Attach, Emoji/GIF, Pinned, Schedule & S1 behind a compact + toggle button while typing.
+- Uses union navigation-bar/IME insets to eliminate extra bottom gaps.

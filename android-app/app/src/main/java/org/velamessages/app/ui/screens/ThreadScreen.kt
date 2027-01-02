@@ -31,10 +31,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
@@ -72,13 +74,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -99,6 +104,7 @@ import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Bookmark
@@ -360,6 +366,7 @@ fun ThreadScreen(
     onOpenSettings: () -> Unit = {},
     onOpenStarred: () -> Unit = {},
     showFloatingVoicePlayer: Boolean = true,
+    imeVisibleOverrideForTest: Boolean? = null,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -887,12 +894,21 @@ fun ThreadScreen(
 
     val densityForIme = LocalDensity.current
     val imeBottomPx = WindowInsets.ime.getBottom(densityForIme)
+    val isKeyboardVisible = imeVisibleOverrideForTest ?: (imeBottomPx > 0)
+    var composerActionsExpandedWhileTyping by remember(conversationId) { mutableStateOf(false) }
     var lastImeBottomPx by remember(conversationId) { mutableIntStateOf(0) }
     LaunchedEffect(imeBottomPx) {
         val grew = imeBottomPx > lastImeBottomPx
         lastImeBottomPx = imeBottomPx
         if (grew && composerFocused) {
             scrollToLatestMessage(animated = false)
+        }
+    }
+    LaunchedEffect(isKeyboardVisible) {
+        if (isKeyboardVisible) {
+            scrollToLatestMessage(animated = false)
+        } else {
+            composerActionsExpandedWhileTyping = false
         }
     }
 
@@ -1107,10 +1123,16 @@ fun ThreadScreen(
                                     .padding(horizontal = 12.dp, vertical = 4.dp)
                             )
                         } else {
+                            AnimatedVisibility(
+                                visible = !isKeyboardVisible,
+                                enter = expandVertically() + fadeIn(),
+                                exit = shrinkVertically() + fadeOut()
+                            ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 16.dp, end = 4.dp, bottom = 4.dp),
+                                    .padding(start = 16.dp, end = 4.dp, bottom = 4.dp)
+                                    .testTag("thread_top_actions_row"),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Row(
@@ -1275,6 +1297,7 @@ fun ThreadScreen(
                                     }
                                 }
                             }
+                            }
                         }
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -1298,8 +1321,7 @@ fun ThreadScreen(
             Surface(
                 tonalElevation = 3.dp,
                 modifier = Modifier
-                    .navigationBarsPadding()
-                    .imePadding()
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     if (translateModeEnabled) {
@@ -1549,6 +1571,7 @@ fun ThreadScreen(
                             }
                         }
                     } else {
+                    val showComposerActionsRow = !isKeyboardVisible || composerActionsExpandedWhileTyping
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1559,6 +1582,30 @@ fun ThreadScreen(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                        if (isKeyboardVisible) {
+                            IconButton(
+                                onClick = {
+                                    composerActionsExpandedWhileTyping = !composerActionsExpandedWhileTyping
+                                },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (composerActionsExpandedWhileTyping) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surfaceContainerHigh
+                                    )
+                                    .testTag("composer_expand_actions_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (composerActionsExpandedWhileTyping) Icons.Default.Close else Icons.Default.Add,
+                                    contentDescription = if (composerActionsExpandedWhileTyping) "Hide message tools" else "Show message tools",
+                                    tint = if (composerActionsExpandedWhileTyping) MaterialTheme.colorScheme.onPrimaryContainer
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                        }
                         Surface(
                             shape = RoundedCornerShape(22.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1649,6 +1696,7 @@ fun ThreadScreen(
                                     draftState.clearText()
                                     pendingAttachments = emptyList()
                                     replyTargetMessage = null
+                                    composerActionsExpandedWhileTyping = false
 
                                     val recipients = conversation?.participants.orEmpty()
                                     val destination = recipients.firstOrNull().orEmpty()
@@ -1704,7 +1752,12 @@ fun ThreadScreen(
                             }
                         }
                         }
-                        // Dedicated action toolbar row below message field (keeps text box wide)
+                        // Dedicated action toolbar row below message field (collapses behind + while keyboard is open)
+                        AnimatedVisibility(
+                            visible = showComposerActionsRow,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1772,6 +1825,7 @@ fun ThreadScreen(
                                     )
                                 }
                             }
+                        }
                         }
                     }
                     }
@@ -1898,7 +1952,7 @@ fun ThreadScreen(
                 LazyColumn(
                     state = filterListState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 120.dp),
+                    contentPadding = PaddingValues(bottom = if (isKeyboardVisible) 12.dp else 120.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     if (activeThreadBucket in setOf(IndexBucket.IMAGES, IndexBucket.VIDEOS, IndexBucket.FILES) &&
@@ -2162,12 +2216,13 @@ fun ThreadScreen(
                     }
                 )
         ) {
+        val listBottomPadding = if (isKeyboardVisible) 8.dp else 116.dp
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("thread_messages_list"),
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 116.dp)
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = listBottomPadding)
         ) {
             if (remainingEarlierCount > 0 && !newestFirst) {
                 item(key = "load_earlier_header") {
@@ -2907,12 +2962,12 @@ fun ThreadScreen(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 16.dp),
+                .padding(end = 16.dp, bottom = if (isKeyboardVisible) 8.dp else 16.dp),
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             AnimatedVisibility(
-                visible = activeThreadBucket == IndexBucket.CHATS && showScrollToTop,
+                visible = !isKeyboardVisible && activeThreadBucket == IndexBucket.CHATS && showScrollToTop,
                 enter = fadeIn() + scaleIn(),
                 exit = fadeOut() + scaleOut()
             ) {
@@ -2943,16 +2998,18 @@ fun ThreadScreen(
                     )
                 }
             }
-            if (!threadRotaryOpen) {
-                SmallRotaryFab(
-                    activeBucket = activeThreadBucket,
-                    bucketCounts = threadBucketCounts,
-                    onClick = { threadRotaryOpen = true },
-                    buckets = THREAD_ROTARY_BUCKETS,
-                    labelOverrides = THREAD_ROTARY_LABELS,
-                    showActivePill = false,
-                    isScrolling = isScrollingThread
-                )
+            if (!threadRotaryOpen && !isKeyboardVisible) {
+                Box(modifier = Modifier.testTag("thread_rotary_fab")) {
+                    SmallRotaryFab(
+                        activeBucket = activeThreadBucket,
+                        bucketCounts = threadBucketCounts,
+                        onClick = { threadRotaryOpen = true },
+                        buckets = THREAD_ROTARY_BUCKETS,
+                        labelOverrides = THREAD_ROTARY_LABELS,
+                        showActivePill = false,
+                        isScrolling = isScrollingThread
+                    )
+                }
             }
         }
         }
